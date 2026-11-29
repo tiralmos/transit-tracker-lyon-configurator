@@ -4,6 +4,7 @@
   import { Input } from "$lib/components/ui/input"
   import { ChevronRight, Eye, Search } from "@lucide/svelte"
   import LineBadge from "./LineBadge.svelte"
+  import ModeSign from "./ModeSign.svelte"
 
   interface Props {
     routes: RouteSummary[]
@@ -21,11 +22,11 @@
   // The big groups start folded so the rail lines stay in view
   const FOLDED_BY_DEFAULT: LineCategoryId[] = [
     "bus",
-    "longNumberBus",
+    "night",
+    "shuttle",
     "school",
     "replacement",
-    "other",
-    "trolleybus"
+    "extras"
   ]
   let open: Record<string, boolean> = $state({})
 
@@ -52,7 +53,7 @@
     <Search class="pointer-events-none absolute left-2.5 top-2.5 text-muted-foreground" size={18} />
     <Input
       class="pl-9"
-      placeholder="Find a line (C3, T1, 86, Part-Dieu…)"
+      placeholder="Find a line (C13, T1, TB11, 86, Part-Dieu…)"
       aria-label="Find a line"
       bind:value={query}
     />
@@ -75,15 +76,20 @@
           size={16}
           class="shrink-0 text-muted-foreground transition-transform {expanded ? 'rotate-90' : ''}"
         />
-        <span class="font-semibold">{group.category.label}</span>
+        <ModeSign
+          pictogram={group.category.modeSign}
+          height={20}
+          fallback={group.category.signText}
+        />
+        <span class="whitespace-nowrap font-semibold">{group.category.label}</span>
         <span class="text-xs text-muted-foreground">{group.lines.length}</span>
-        <span class="ml-auto hidden truncate text-xs text-muted-foreground sm:inline">
+        <span class="ml-auto hidden min-w-0 truncate text-xs text-muted-foreground sm:inline">
           {group.category.description}
         </span>
       </button>
 
       {#if expanded}
-        <div class="flex flex-wrap gap-1.5 px-3 pb-3">
+        <div class="flex flex-wrap gap-1 px-3 pb-3">
           {#each group.lines as route (route.routeId)}
             {@const isShown = shown.includes(route.routeId)}
             <button
@@ -97,7 +103,7 @@
                 : ''} on the map"
               onclick={() => ontoggle(route)}
             >
-              <LineBadge {route} />
+              <LineBadge {route} variant="line" />
               {#if onDisplay.has(route.routeId)}
                 <span
                   class="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full border-2 border-background bg-green-500"
@@ -112,6 +118,7 @@
   {/each}
 
   <p class="flex items-center gap-1 text-xs text-muted-foreground">
-    <Eye size={14} /> Click a line to draw it on the map. A green dot means it's already on your display.
+    <Eye size={14} /> Click a line, here or on the map, to see its stops. A green dot means it's already
+    on your display.
   </p>
 </div>

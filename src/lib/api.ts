@@ -93,6 +93,24 @@ export interface RouteMap {
   stops: Stop[]
 }
 
+/** A line on the network map: its main route in each direction */
+export interface NetworkLine {
+  route: RouteSummary
+  paths: {
+    directionId: number | null
+    stopIds: string[]
+    /** [lon, lat] pairs */
+    coordinates: [number, number][]
+    /** Follows the streets (false: straight lines between the stops) */
+    fitted: boolean
+  }[]
+}
+
+export interface NetworkMap {
+  lines: NetworkLine[]
+  stops: Stop[]
+}
+
 /** The API answers 404 here when it predates line maps */
 export class LineMapsUnavailableError extends Error {
   constructor() {
@@ -225,6 +243,18 @@ class TransitTrackerApi {
     })
     if (!response.ok) {
       throw new Error(`Error fetching the map of the line: ${response.statusText}`)
+    }
+    return response.json()
+  }
+
+  /** Every line's main route, for drawing the whole network */
+  async getNetworkMap(signal?: AbortSignal): Promise<NetworkMap> {
+    const response = await fetch(`${this.baseUrl}/routes/network`, { signal })
+    if (response.status === 404) {
+      throw new LineMapsUnavailableError()
+    }
+    if (!response.ok) {
+      throw new Error(`Error fetching the network map: ${response.statusText}`)
     }
     return response.json()
   }

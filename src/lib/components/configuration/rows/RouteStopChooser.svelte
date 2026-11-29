@@ -13,7 +13,14 @@
   import { mode as appearanceMode } from "mode-watcher"
   import type { BBox, FeatureCollection } from "geojson"
   import * as turf from "@turf/turf"
-  import { api, LineMapsUnavailableError, type RouteSummary, type Stop } from "$lib/api"
+  import {
+    api,
+    LineMapsUnavailableError,
+    type NetworkMap,
+    type RouteSummary,
+    type Stop
+  } from "$lib/api"
+  import { base } from "$app/paths"
   import { onMount } from "svelte"
   import { LoaderCircle, TriangleAlert } from "@lucide/svelte"
   import * as Tooltip from "$lib/components/ui/tooltip"
@@ -26,6 +33,7 @@
   import LineBadge from "../lines/LineBadge.svelte"
   import TransitLineLayers from "../lines/TransitLineLayers.svelte"
   import MapLegend from "../lines/MapLegend.svelte"
+  import NetworkLayers from "../lines/NetworkLayers.svelte"
   import {
     buildLineLayers,
     buildLineModel,
@@ -34,6 +42,14 @@
     type LineModel
   } from "$lib/transit/line-map"
   import { arrowImage } from "$lib/transit/map-images"
+  import { badgeImageId, buildNetworkLayers, rasterizeLineBadge } from "$lib/transit/network-map"
+  import {
+    classifyLine,
+    LINE_CATEGORIES,
+    lineCategory,
+    linePictogram,
+    type LineCategoryId
+  } from "$lib/transit/lines"
 
   interface Props {
     config: ConfigState
@@ -46,6 +62,8 @@
   }
 
   let { config, initial, maxSelected, onsave, oncancel }: Props = $props()
+
+  const emptyCollection: FeatureCollection = { type: "FeatureCollection", features: [] }
 
   let serviceAreas: FeatureCollection = $state({
     type: "FeatureCollection",
@@ -91,6 +109,26 @@
   let highlightedPattern: Record<string, string | null> = $state({})
   let diagramElement: HTMLElement | undefined = $state()
 
+  // --- The whole network, drawn under the picked lines
+  let network = $state.raw<NetworkMap | null>(null)
+  let visibleCategories: Set<LineCategoryId> = $state(
+    new Set(LINE_CATEGORIES.filter((c) => c.shownByDefault).map((c) => c.id))
+  )
+  let badgesReady = $state(false)
+  const PICKED_LINES_FIRST_LAYER = "transit-lines-highlight-glow"
+  let networkBeforeId: string | undefined = $state(undefined)
+  /** Badge images by map image ID, kept to add them again when the map style changes */
+  const badgeImages = new Map<string, ImageData>()
+
+  let networkLayers = $derived(network ? buildNetworkLayers(network, visibleCategories) : null)
+  let availableCategories = $derived(
+    new Set<LineCategoryId>(
+      (network ? network.lines.map((line) => line.route) : routes).map(
+        (route) => classifyLine(route).category
+      )
+    )
+  )
+
   let shownModels = $derived(shownRouteIds.flatMap((id) => (models[id] ? [models[id]] : [])))
   let focusedModel = $derived(focusedRouteId ? models[focusedRouteId] : undefined)
   let onDisplayRouteIds = $derived(new Set(selected.map((r) => r.routeId)))
@@ -131,6 +169,92 @@
       routesState = error instanceof LineMapsUnavailableError ? "unavailable" : "error"
       console.error("Error loading lines:", error)
     }
+  }
+
+  async function loadNetwork() {
+    try {
+      const loaded = await api.getNetworkMap()
+      // The network goes under the picked lines. If their layers aren't on
+      // the map yet, they'll be added after the network's anyway.
+      networkBeforeId = map?.getLayer(PICKED_LINES_FIRST_LAYER)
+        ? PICKED_LINES_FIRST_LAYER
+        : undefined
+      network = loaded
+    } catch (error) {
+      // Older API: no network map, the lines picked in the list are still drawn
+      if (!(error instanceof LineMapsUnavailableError)) {
+        console.error("Error loading the network map:", error)
+      }
+    }
+  }
+
+  /**
+   * Hides the base map's points of interest and its own rail and transit
+   * lines, which would compete with the transit map. Our layers all stay.
+   */
+  function keepMapLayer(layer: { id: string }) {
+    if (/^(transit-|network-|nearby-stops|service-areas)/.test(layer.id)) return true
+    return !/(^|[_-])(poi|railway|transit|aeroway)([_-]|$)/i.test(layer.id)
+  }
+
+  /** Frames the metro, funicular, tram and TramBus lines: the heart of the network */
+  function zoomToMainLines(target: NetworkMap) {
+    const coordinates = target.lines
+      .filter(({ route }) => lineCategory(classifyLine(route).category).rank >= 4)
+      .flatMap((line) => line.paths.flatMap((path) => path.coordinates))
+    if (coordinates.length === 0 || !map) return
+    const [west, south, east, north] = turf.bbox(turf.multiPoint(coordinates))
+    map.fitBounds([west, south, east, north], { padding: 24, animate: false, maxZoom: 14 })
+  }
+
+  function addBadgeImages() {
+    if (!map) return
+    for (const [id, data] of badgeImages) {
+      if (!map.hasImage(id)) map.addImage(id, data, { pixelRatio: 2 })
+    }
+  }
+
+  /** The line badges drawn along the lines, from TCL's pictograms */
+  async function loadBadgeImages(lines: NetworkMap["lines"]) {
+    const pictograms = new Map(
+      lines.flatMap(({ route }) => {
+        const pictogram = linePictogram(route)
+        const { rank } = lineCategory(classifyLine(route).category)
+        return pictogram && rank >= 2 ? [[pictogram.name, pictogram] as const] : []
+      })
+    )
+
+    const queue = Array.from(pictograms.values())
+    const worker = async () => {
+      for (let pictogram = queue.shift(); pictogram; pictogram = queue.shift()) {
+        const data = await rasterizeLineBadge(
+          `${base}/lines/tcl/${encodeURIComponent(pictogram.name)}.svg`,
+          pictogram.width,
+          pictogram.modeSign
+        )
+        if (data) badgeImages.set(badgeImageId(pictogram.name), data)
+      }
+    }
+    await Promise.all(Array.from({ length: 8 }, worker))
+    addBadgeImages()
+    badgesReady = true
+  }
+
+  function toggleCategory(id: LineCategoryId) {
+    const next = new Set(visibleCategories)
+    if (next.has(id)) next.delete(id)
+    else next.add(id)
+    visibleCategories = next
+  }
+
+  function onNetworkLineClick(routeId: string) {
+    const route = routes.find((r) => r.routeId === routeId)
+    if (route) toggleLine(route)
+  }
+
+  function hideAllLines() {
+    shownRouteIds = []
+    focusedRouteId = null
   }
 
   async function showLine(routeId: string, { zoom = true } = {}) {
@@ -299,6 +423,9 @@
   async function getServiceAreas() {
     serviceAreas = await api.getServiceAreas()
 
+    // The network map frames its main lines instead
+    if (network) return
+
     const bbox = turf.bbox(serviceAreas)
     map?.fitBounds(bbox as [number, number, number, number], {
       animate: false,
@@ -413,9 +540,24 @@
 
   const onMapMoved = debounce(_onMapMoved, 1000)
 
+  let framedNetwork = false
+  $effect(() => {
+    if (map && network && !framedNetwork) {
+      framedNetwork = true
+      if (shownRouteIds.length === 0) zoomToMainLines(network)
+    }
+  })
+
+  $effect(() => {
+    if (map && network && !badgesReady) {
+      loadBadgeImages(network.lines)
+    }
+  })
+
   onMount(() => {
     loadBikeStationIds()
     getServiceAreas()
+    loadNetwork()
     loadRoutes().then(() => {
       if (routesState !== "loaded") return
       // Draw the lines already on the display
@@ -492,6 +634,11 @@
             {/each}
             {#if loadingLines.length > 0}
               <LoaderCircle class="animate-spin text-muted-foreground" size={16} />
+            {/if}
+            {#if network}
+              <Button variant="ghost" size="xs" class="ml-auto" onclick={hideAllLines}>
+                Back to the whole network
+              </Button>
             {/if}
           </div>
         {/if}
@@ -688,7 +835,11 @@
       standardControls
       class="h-full w-full"
       onmoveend={onMapMoved}
-      onstyledata={(e) => detectTextFont(e.target)}
+      onstyledata={(e) => {
+        detectTextFont(e.target)
+        addBadgeImages()
+      }}
+      filterLayers={keepMapLayer}
       images={[{ id: "transit-arrow", data: arrowImage(), options: { pixelRatio: 2 } }]}
       bounds={[4.75, 45.67, 5.0, 45.91]}
     >
@@ -700,7 +851,7 @@
         />
       </Control>
 
-      <GeoJSON id="service-areas" data={serviceAreas} maxzoom={15}>
+      <GeoJSON id="service-areas" data={network ? emptyCollection : serviceAreas} maxzoom={15}>
         <FillLayer
           id="service-areas-fill"
           paint={{
@@ -718,6 +869,24 @@
           }}
         />
       </GeoJSON>
+
+      {#if networkLayers}
+        <NetworkLayers
+          lines={networkLayers.lines}
+          stations={networkLayers.stations}
+          stopsById={networkLayers.stopsById}
+          {textFont}
+          {badgesReady}
+          dimmed={shownModels.length > 0}
+          dark={$appearanceMode === "dark"}
+          {selected}
+          {disabled}
+          beforeId={networkBeforeId}
+          onlineclick={onNetworkLineClick}
+          {onRouteSelected}
+          {onRouteDeselected}
+        />
+      {/if}
 
       <!-- Every stop in view (when zoomed in), under the lines -->
       <GeoJSON id="nearby-stops" data={nearbyStops}>
@@ -765,13 +934,29 @@
         {onRouteDeselected}
       />
 
-      {#if shownModels.length > 0}
+      {#if network || shownModels.length > 0}
         <Control position="top-right">
-          <MapLegend dark={$appearanceMode === "dark"} />
+          <div class="hidden sm:block">
+            <MapLegend
+              dark={$appearanceMode === "dark"}
+              visible={visibleCategories}
+              available={availableCategories}
+              ontoggle={toggleCategory}
+              lineOpen={shownModels.length > 0}
+            />
+          </div>
         </Control>
       {/if}
 
-      {#if needsZoomIn && shownRouteIds.length === 0}
+      {#if network && shownRouteIds.length === 0}
+        <div
+          class="pointer-events-none absolute bottom-9 left-0 right-0 z-[999] flex justify-center px-3 sm:bottom-3"
+        >
+          <p class="rounded-full bg-black/60 px-3 py-1 text-center text-xs text-white sm:text-sm">
+            Click a line to see its stops, or a station to pick its lines
+          </p>
+        </div>
+      {:else if needsZoomIn && shownRouteIds.length === 0}
         <div
           class="pointer-events-none absolute z-[999] flex h-full w-full items-center justify-center text-center"
         >
@@ -799,7 +984,7 @@
         </div>
       {/if}
 
-      {#if !needsZoomIn && !abortController && stopGroups.length === 0 && shownRouteIds.length === 0}
+      {#if !needsZoomIn && !abortController && stopGroups.length === 0 && shownRouteIds.length === 0 && !network}
         <div
           class="pointer-events-none absolute z-[999] flex h-full w-full items-center justify-center text-center"
         >

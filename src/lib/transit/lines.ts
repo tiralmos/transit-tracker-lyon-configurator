@@ -1,38 +1,44 @@
 import type { RouteSummary } from "$lib/api"
+import { TCL_PICTOGRAMS, type PictogramKind } from "./tcl-pictograms"
 
 /**
- * How the TCL network groups its lines (see the network maps on
- * tcl.fr/se-deplacer/plans-pdf-du-reseau).
- *
- * The GTFS only says "metro", "tram", "bus" or "funicular" (route_type), so
- * the finer groups (TramBus, Chrono, Pleine Lune...) come from TCL's line
- * names. Trolleybuses are typed as plain buses in the TCL GTFS, so they come
- * from the list below.
+ * How the TCL network groups its lines, as on its network maps (Plan
+ * Agglomération Lyonnaise). TCL's own pictograms say which group each line
+ * belongs to; for lines without one, the line name and the GTFS route_type
+ * decide (TB lines are TramBus, C lines are Chrono). Lines that fit no group
+ * are in Extras: they're part of the network, but mostly outside the area a
+ * departure board is for.
  */
 export type LineCategoryId =
   | "metro"
   | "funicular"
   | "tram"
   | "trambus"
-  | "trolleybus"
   | "chrono"
   | "bus"
-  | "longNumberBus"
   | "night"
+  | "shuttle"
+  | "boat"
   | "school"
   | "replacement"
-  | "rhonexpress"
-  | "ferry"
-  | "other"
+  | "extras"
 
 export interface LineCategory {
   id: LineCategoryId
   label: string
   description: string
-  /** Color of the category's badges when the feed gives a line no color */
-  fallbackColor: string
-  /** Badge shape, like on TCL's own maps */
+  /** Shape of the text badge, for lines without a pictogram */
   badge: "round" | "rounded" | "pill"
+  /** Color of a line without a pictogram or a color in the feed */
+  fallbackColor: string
+  /** How prominent its lines are on the network map: 0 (hidden) to 6 */
+  rank: number
+  /** Drawn on the network map until turned off in the legend */
+  shownByDefault: boolean
+  /** Pictogram whose red mode sign stands for the group */
+  modeSign: string | null
+  /** Text of a plain sign for groups without a pictogram */
+  signText?: string
 }
 
 export const LINE_CATEGORIES: LineCategory[] = [
@@ -40,99 +46,123 @@ export const LINE_CATEGORIES: LineCategory[] = [
     id: "metro",
     label: "Metro",
     description: "Lines A, B, C and D",
+    badge: "round",
     fallbackColor: "#e2001a",
-    badge: "round"
+    rank: 6,
+    shownByDefault: true,
+    modeSign: "A"
   },
   {
     id: "funicular",
     label: "Funicular",
     description: "Up to Fourvière and Saint-Just",
-    fallbackColor: "#83c06b",
-    badge: "round"
+    badge: "round",
+    fallbackColor: "#992358",
+    rank: 5,
+    shownByDefault: true,
+    modeSign: "F1"
   },
   {
     id: "tram",
     label: "Tram",
-    description: "T lines",
-    fallbackColor: "#a3307e",
-    badge: "rounded"
+    description: "T lines, and Rhônexpress to the airport",
+    badge: "rounded",
+    fallbackColor: "#004f9f",
+    rank: 4,
+    shownByDefault: true,
+    modeSign: "T1"
   },
   {
     id: "trambus",
     label: "TramBus",
-    description: "TB lines: electric buses with tram-like stations",
-    fallbackColor: "#e2001a",
-    badge: "rounded"
-  },
-  {
-    id: "trolleybus",
-    label: "Trolleybus",
-    description: "Lines run with trolleybuses (also listed under Chrono or TramBus)",
-    fallbackColor: "#0072bb",
-    badge: "pill"
+    description: "TB lines",
+    badge: "rounded",
+    fallbackColor: "#fdc300",
+    rank: 4,
+    shownByDefault: true,
+    modeSign: "TB11"
   },
   {
     id: "chrono",
     label: "Chrono",
-    description: "C lines: frequent major bus lines",
+    description: "C lines: frequent bus lines",
+    badge: "pill",
     fallbackColor: "#e2001a",
-    badge: "pill"
+    rank: 3,
+    shownByDefault: true,
+    modeSign: "C1"
   },
   {
     id: "bus",
     label: "Bus",
     description: "Numbered bus lines",
+    badge: "pill",
     fallbackColor: "#0072bb",
-    badge: "pill"
-  },
-  {
-    id: "longNumberBus",
-    label: "More bus services",
-    description: "Lines with 4-digit numbers",
-    fallbackColor: "#0072bb",
-    badge: "pill"
+    rank: 2,
+    shownByDefault: true,
+    modeSign: "31"
   },
   {
     id: "night",
     label: "Pleine Lune",
-    description: "PL lines: night buses on Thursday to Saturday nights",
-    fallbackColor: "#1d1d6b",
-    badge: "pill"
+    description: "PL lines: night buses at weekends",
+    badge: "pill",
+    fallbackColor: "#992358",
+    rank: 1,
+    shownByDefault: false,
+    modeSign: "PL1"
+  },
+  {
+    id: "shuttle",
+    label: "Shuttles",
+    description: "N lines: local shuttles",
+    badge: "pill",
+    fallbackColor: "#0099bc",
+    rank: 1,
+    shownByDefault: false,
+    modeSign: "N180"
+  },
+  {
+    id: "boat",
+    label: "Navigone",
+    description: "River shuttle on the Saône",
+    badge: "pill",
+    fallbackColor: "#00a3a6",
+    rank: 2,
+    shownByDefault: true,
+    modeSign: "NAVI1"
   },
   {
     id: "school",
-    label: "Junior Direct & school",
-    description: "JD and J lines: school-day services",
-    fallbackColor: "#f39200",
-    badge: "pill"
+    label: "Junior Direct",
+    description: "JD lines: school buses, on school days",
+    badge: "pill",
+    fallbackColor: "#17297b",
+    rank: 1,
+    shownByDefault: false,
+    modeSign: "JD300"
   },
   {
     id: "replacement",
-    label: "Replacement buses",
+    label: "Bus relais",
     description: "BR lines: buses that stand in for a metro or tram during works",
+    badge: "pill",
     fallbackColor: "#6b7280",
-    badge: "pill"
+    rank: 1,
+    shownByDefault: false,
+    modeSign: null,
+    signText: "BR"
   },
   {
-    id: "rhonexpress",
-    label: "Rhônexpress",
-    description: "Airport tram (its own fares)",
-    fallbackColor: "#e30613",
-    badge: "rounded"
-  },
-  {
-    id: "ferry",
-    label: "River shuttle",
-    description: "Boats on the Saône",
-    fallbackColor: "#0091d2",
-    badge: "pill"
-  },
-  {
-    id: "other",
-    label: "Other lines",
-    description: "Lines that fit none of the groups above",
+    id: "extras",
+    label: "Extras",
+    description: "Lines that fit no group above, mostly outside the Lyon area",
+    badge: "pill",
     fallbackColor: "#6b7280",
-    badge: "pill"
+    rank: 1,
+    shownByDefault: false,
+    modeSign: null,
+    signText: "+"
   }
 ]
 
@@ -142,65 +172,90 @@ export function lineCategory(id: LineCategoryId): LineCategory {
   return CATEGORY_BY_ID.get(id)!
 }
 
-/**
- * Lines run with trolleybuses, as listed on Wikipedia's "Trolleybus de Lyon"
- * page, plus the TramBus lines (also trolleybuses). Names that no longer
- * exist simply match nothing.
- */
-export const TROLLEYBUS_LINES = new Set(["C1", "C2", "C3", "C4", "C11", "C13", "C14", "C18", "S6"])
+const CATEGORY_OF_PICTOGRAM: Record<PictogramKind, LineCategoryId> = {
+  metro: "metro",
+  funicular: "funicular",
+  tram: "tram",
+  trambus: "trambus",
+  chrono: "chrono",
+  bus: "bus",
+  night: "night",
+  shuttle: "shuttle",
+  boat: "boat",
+  school: "school",
+  replacement: "replacement",
+  extra: "extras"
+}
 
 /** GTFS route_type values (basic and the extended ones feeds commonly use) */
 const ROUTE_TYPE = {
   tram: [0, 900, 901, 902, 903, 904, 905, 906],
   metro: [1, 400, 401, 402, 403, 404, 405],
   ferry: [4, 1000, 1200],
-  funicular: [7, 1400],
-  trolleybus: [11, 800]
+  funicular: [7, 1400]
 }
 
-export interface ClassifiedLine {
-  category: LineCategoryId
-  isTrolleybus: boolean
+export interface Pictogram {
+  name: string
+  /** viewBox width; the height is always 28 */
+  width: number
+  color: string | null
+  text: string | null
+  /** Starts with TCL's red mode sign ("M", "T", "BUS"...) */
+  modeSign: boolean
+}
+
+/** TCL's pictogram for this line, if there is one */
+export function linePictogram(route: Pick<RouteSummary, "name">): Pictogram | null {
+  const name = route.name.trim()
+  const entry = Object.hasOwn(TCL_PICTOGRAMS, name) ? TCL_PICTOGRAMS[name] : undefined
+  if (!entry) return null
+  const [width, color, text, , modeSign] = entry
+  return { name, width, color, text, modeSign }
 }
 
 export function classifyLine(route: Pick<RouteSummary, "name" | "longName" | "type">) {
   const name = route.name.trim().toUpperCase()
-  const longName = (route.longName ?? "").toLowerCase()
   const type = route.type
-
-  const isTrolleybus =
-    (type !== null && ROUTE_TYPE.trolleybus.includes(type)) ||
-    /^TB\d+/.test(name) ||
-    TROLLEYBUS_LINES.has(name)
-
   const isType = (types: number[]) => type !== null && types.includes(type)
-  // Names only decide the mode when the feed doesn't (or matches it): a bus
-  // named "T36" stays a bus.
-  const railType =
+
+  const pictogram = Object.hasOwn(TCL_PICTOGRAMS, route.name.trim())
+    ? TCL_PICTOGRAMS[route.name.trim()]
+    : undefined
+  if (pictogram) {
+    return { category: CATEGORY_OF_PICTOGRAM[pictogram[3]] }
+  }
+
+  // Names only decide a rail mode when the feed doesn't say otherwise: a
+  // bus named "T36" stays a bus
+  const railOrUnknown =
     type === null || isType([...ROUTE_TYPE.metro, ...ROUTE_TYPE.tram, ...ROUTE_TYPE.funicular])
 
   const category = ((): LineCategoryId => {
-    if (isType(ROUTE_TYPE.funicular) || (/^F\d+$/.test(name) && railType)) return "funicular"
-    if (name === "RX" || longName.includes("rhônexpress") || longName.includes("rhonexpress")) {
-      return "rhonexpress"
-    }
     if (isType(ROUTE_TYPE.metro) || (/^[A-D]$/.test(name) && type === null)) return "metro"
-    if (/^TB\d+/.test(name)) return "trambus"
-    if (isType(ROUTE_TYPE.tram) || (/^T\d+$/.test(name) && type === null)) return "tram"
-    if (isType(ROUTE_TYPE.ferry)) return "ferry"
-    if (/^PL\d+/.test(name)) return "night"
-    if (/^JD?\d+/.test(name)) return "school"
-    if (/^BR/.test(name)) return "replacement"
-    if (/^C\d+/.test(name)) return "chrono"
-    if (isTrolleybus) return "trolleybus"
-    if (type === null || type === 3 || (type >= 700 && type < 800)) {
-      if (/^\d{4,}/.test(name)) return "longNumberBus"
-      if (/^N?\d+[A-Z]*$/.test(name)) return "bus"
+    if (isType(ROUTE_TYPE.funicular) || (/^F\d+$/.test(name) && railOrUnknown)) {
+      return "funicular"
     }
-    return "other"
+    if (/^TB\d+/.test(name)) return "trambus"
+    if (isType(ROUTE_TYPE.tram) || ((/^T\d+$/.test(name) || name === "RX") && type === null)) {
+      return "tram"
+    }
+    if (/^C\d+/.test(name)) return "chrono"
+    if (/^PL\d+/.test(name)) return "night"
+    if (/^JD\d+/.test(name)) return "school"
+    if (/^BR/.test(name)) return "replacement"
+    if (/^NAVI/.test(name) || isType(ROUTE_TYPE.ferry)) return "boat"
+    if (/^N\d+/.test(name)) return "shuttle"
+    if (
+      /^\d{1,3}[A-Z]*$/.test(name) &&
+      (type === null || type === 3 || type === 11 || (type >= 700 && type < 800))
+    ) {
+      return "bus"
+    }
+    return "extras"
   })()
 
-  return { category, isTrolleybus } satisfies ClassifiedLine
+  return { category }
 }
 
 const collator = new Intl.Collator("fr", { numeric: true, sensitivity: "base" })
@@ -217,25 +272,14 @@ export interface LineGroup {
   lines: RouteSummary[]
 }
 
-/**
- * Groups lines by category, in the order of LINE_CATEGORIES. Trolleybus
- * lines are in their own group and in the group their name puts them in
- * (e.g. C13 is in Chrono and Trolleybus).
- */
+/** Groups lines by category, in the order of LINE_CATEGORIES. */
 export function groupLines(routes: RouteSummary[]): LineGroup[] {
   const byCategory = new Map<LineCategoryId, RouteSummary[]>()
-  const add = (id: LineCategoryId, route: RouteSummary) => {
-    const lines = byCategory.get(id) ?? []
-    lines.push(route)
-    byCategory.set(id, lines)
-  }
-
   for (const route of routes) {
-    const { category, isTrolleybus } = classifyLine(route)
-    add(category, route)
-    if (isTrolleybus && category !== "trolleybus") {
-      add("trolleybus", route)
-    }
+    const { category } = classifyLine(route)
+    const lines = byCategory.get(category) ?? []
+    lines.push(route)
+    byCategory.set(category, lines)
   }
 
   return LINE_CATEGORIES.flatMap((category) => {
@@ -254,10 +298,18 @@ function isHexColor(value: string | null | undefined): value is string {
   return !!value && /^[0-9a-f]{6}$/i.test(value)
 }
 
-/** Background and text colors of a line's badge, as CSS colors. */
+/**
+ * Background and text colors of a line, as CSS colors: TCL's official
+ * colors (from its pictograms) first, then the feed's.
+ */
 export function lineColors(
   route: Pick<RouteSummary, "color" | "textColor" | "name" | "longName" | "type">
 ) {
+  const pictogram = linePictogram(route)
+  if (pictogram?.color && pictogram.text) {
+    return { background: `#${pictogram.color}`, text: `#${pictogram.text}` }
+  }
+
   const background = isHexColor(route.color)
     ? `#${route.color}`
     : lineCategory(classifyLine(route).category).fallbackColor

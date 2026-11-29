@@ -12,6 +12,8 @@
     onRouteSelected: (route: RouteAtStop) => void
     onRouteDeselected: (route: RouteAtStop) => void
     disabled?: boolean
+    /** Heading with the stop's name (off when a station heading is shown above) */
+    showName?: boolean
   }
 
   const {
@@ -20,7 +22,8 @@
     selected,
     onRouteSelected,
     onRouteDeselected,
-    disabled = false
+    disabled = false,
+    showName = true
   }: Props = $props()
 
   let routes: Route[] = $state([])
@@ -73,12 +76,14 @@
 </script>
 
 <div class="bg-background px-4 py-2 text-foreground">
-  <h4 class="mb-2 scroll-m-20 text-lg font-semibold tracking-tight">
-    {stop.name}
-    {#if stop.stopCode !== null}
-      ({stop.stopCode})
-    {/if}
-  </h4>
+  {#if showName}
+    <h4 class="mb-2 scroll-m-20 text-lg font-semibold tracking-tight">
+      {stop.name}
+      {#if stop.stopCode !== null}
+        ({stop.stopCode})
+      {/if}
+    </h4>
+  {/if}
   {#if loadState === "error"}
     <div class="text-sm text-red-500">{loadError}</div>
     <Button variant="secondary" size="xs" class="mt-2" onclick={loadRoutes}>Try again</Button>
