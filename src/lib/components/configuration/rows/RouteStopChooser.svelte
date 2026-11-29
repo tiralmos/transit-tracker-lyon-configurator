@@ -1,8 +1,16 @@
 <script lang="ts">
-  import { CircleLayer, Control, FillLayer, GeoJSON, LineLayer, Popup } from "svelte-maplibre"
+  import {
+    CircleLayer,
+    Control,
+    FillLayer,
+    GeoJSON,
+    LineLayer,
+    Marker,
+    Popup
+  } from "svelte-maplibre"
   import { MapLibre, type Map as MapLibreMap } from "svelte-maplibre"
   import RowPreview from "./RowPreview.svelte"
-  import type { ConfigState, RouteAtStop, TransitRow } from "$lib/state"
+  import type { BikeRow, ConfigState, DisplayRow, RouteAtStop } from "$lib/state"
   import debounce from "p-debounce"
   import * as Card from "$lib/components/ui/card"
   import { Button } from "$lib/components/ui/button"
@@ -16,13 +24,16 @@
   import {
     api,
     LineMapsUnavailableError,
+    type Alert,
     type NetworkMap,
     type RouteSummary,
-    type Stop
+    type StationListEntry,
+    type Stop,
+    type Vehicle
   } from "$lib/api"
   import { base } from "$app/paths"
   import { onMount } from "svelte"
-  import { LoaderCircle, TriangleAlert } from "@lucide/svelte"
+  import { Bike, LoaderCircle, TriangleAlert } from "@lucide/svelte"
   import * as Tooltip from "$lib/components/ui/tooltip"
   import RouteChooser from "./RouteChooser.svelte"
   import AddressSearch from "./AddressSearch.svelte"
@@ -34,6 +45,17 @@
   import TransitLineLayers from "../lines/TransitLineLayers.svelte"
   import MapLegend from "../lines/MapLegend.svelte"
   import NetworkLayers from "../lines/NetworkLayers.svelte"
+  import NearMe from "../lines/NearMe.svelte"
+  import VehicleMarkers from "../lines/VehicleMarkers.svelte"
+  import BikeStationLayers from "../stations/BikeStationLayers.svelte"
+  import {
+    alertImage,
+    alertImageId,
+    bikeStationImage,
+    ICON_PIXEL_RATIO
+  } from "$lib/transit/map-icons"
+  import { VEHICLE_REFRESH_MS } from "$lib/transit/vehicles"
+  import { NEAR_METERS } from "$lib/transit/near-me"
   import {
     buildLineLayers,
     buildLineModel,
@@ -42,7 +64,12 @@
     type LineModel
   } from "$lib/transit/line-map"
   import { arrowImage } from "$lib/transit/map-images"
-  import { badgeImageId, buildNetworkLayers, rasterizeLineBadge } from "$lib/transit/network-map"
+  import {
+    badgeImageId,
+    buildNetworkLayers,
+    rasterizeLineBadge,
+    worstAlertByRoute
+  } from "$lib/transit/network-map"
   import {
     classifyLine,
     LINE_CATEGORIES,
@@ -55,13 +82,19 @@
     config: ConfigState
     /** The lines already on the display */
     initial: RouteAtStop[]
-    /** How many lines can be selected in total */
+    /** The Vélo'v stations already on the display */
+    initialStations?: BikeRow[]
+    /** How many lines and stations can be selected in total */
     maxSelected: number
-    onsave?: (routes: RouteAtStop[], timeOffsets: Record<string, number>) => void
+    onsave?: (
+      routes: RouteAtStop[],
+      timeOffsets: Record<string, number>,
+      stations: BikeRow[]
+    ) => void
     oncancel?: () => void
   }
 
-  let { config, initial, maxSelected, onsave, oncancel }: Props = $props()
+  let { config, initial, initialStations = [], maxSelected, onsave, oncancel }: Props = $props()
 
   const emptyCollection: FeatureCollection = { type: "FeatureCollection", features: [] }
 
@@ -71,15 +104,18 @@
   })
 
   let selected: RouteAtStop[] = $state(initial.map((r) => ({ ...r })))
+  let selectedStations: BikeRow[] = $state(initialStations.map((s) => ({ ...s })))
+  let selectedStationIds = $derived(new Set(selectedStations.map((s) => s.stationId)))
   let timeOffsets = $state({ ...config.stopTimeOffsets })
-  let disabled = $derived(selected.length >= maxSelected)
+  let disabled = $derived(selected.length + selectedStations.length >= maxSelected)
   // Bike-share stations are stops too in the API; they are picked in the
   // Vélo'v station chooser, so hide them here.
   let bikeStationIds = new Set<string>()
 
-  let previewRows: TransitRow[] = $derived(
-    selected.map((route) => ({ kind: "transit", ...route, customName: "" }))
-  )
+  let previewRows: DisplayRow[] = $derived([
+    ...selected.map((route): DisplayRow => ({ kind: "transit", ...route, customName: "" })),
+    ...selectedStations
+  ])
   let stopGroups: Stop[][] = $state([])
   let abortController: AbortController | null = $state(null)
   let lastBbox: BBox | null = $state(null)
@@ -120,7 +156,44 @@
   /** Badge images by map image ID, kept to add them again when the map style changes */
   const badgeImages = new Map<string, ImageData>()
 
-  let networkLayers = $derived(network ? buildNetworkLayers(network, visibleCategories) : null)
+  // --- Disruptions, vehicles, Vélo'v and the place searched around
+  let alerts: Alert[] = $state([])
+  let alertLevels = $derived(worstAlertByRoute(alerts))
+  let iconsReady = $state(false)
+  let bikeStations: StationListEntry[] = $state([])
+  let bikeStationsVisible = $state(true)
+  /** The focused line's vehicles (null: none fetched, or the feed has none) */
+  let vehicles: Vehicle[] | null = $state(null)
+  let vehiclesRouteId: string | null = $state(null)
+  let vehiclesFetchedAt = $state(0)
+  type Place = { lat: number; lon: number; accuracy: number | null }
+  let place = $state<Place | null>(null)
+
+  let networkLayers = $derived(
+    network ? buildNetworkLayers(network, visibleCategories, alertLevels) : null
+  )
+  let focusedAlerts = $derived(
+    focusedRouteId ? alerts.filter((alert) => alert.routeIds.includes(focusedRouteId!)) : []
+  )
+  let hasMapAlerts = $derived(
+    networkLayers?.lines.features.some((feature) => feature.properties.alert !== "") ?? false
+  )
+  /** The walking radius in pixels at zoom 10 (MapLibre's 512-pixel tiles) */
+  let placeRadiusAtZoom10 = $derived(
+    NEAR_METERS / ((78_271.52 * Math.cos(((place?.lat ?? 45.76) * Math.PI) / 180)) / 1024)
+  )
+  let placeFeatures = $derived({
+    type: "FeatureCollection",
+    features: place
+      ? [
+          {
+            type: "Feature",
+            geometry: { type: "Point", coordinates: [place.lon, place.lat] },
+            properties: {}
+          }
+        ]
+      : []
+  } as FeatureCollection)
   let availableCategories = $derived(
     new Set<LineCategoryId>(
       (network ? network.lines.map((line) => line.route) : routes).map(
@@ -212,6 +285,71 @@
     for (const [id, data] of badgeImages) {
       if (!map.hasImage(id)) map.addImage(id, data, { pixelRatio: 2 })
     }
+  }
+
+  /** Warning signs and the Vélo'v icon, drawn once; added again when the style changes */
+  const iconImages = new Map<string, ImageData>()
+  function addIconImages() {
+    if (!map) return
+    if (iconImages.size === 0) {
+      for (const level of ["severe", "warning", "info"] as const) {
+        const data = alertImage(level)
+        if (data) iconImages.set(alertImageId(level), data)
+      }
+      const bike = bikeStationImage()
+      if (bike) iconImages.set("bike-station", bike)
+    }
+    for (const [id, data] of iconImages) {
+      if (!map.hasImage(id)) map.addImage(id, data, { pixelRatio: ICON_PIXEL_RATIO })
+    }
+    iconsReady = iconImages.size > 0
+  }
+
+  async function loadAlerts() {
+    try {
+      alerts = await api.listAlerts()
+    } catch (error) {
+      console.error("Error loading disruptions:", error)
+    }
+  }
+
+  async function loadVehicles(routeId: string, signal: AbortSignal) {
+    try {
+      const list = await api.getVehicles(routeId, signal)
+      if (signal.aborted) return
+      // An empty list from a feed without vehicle positions says nothing
+      vehicles = list
+      vehiclesRouteId = routeId
+      vehiclesFetchedAt = Date.now()
+    } catch (error) {
+      if (!isAbortError(error)) console.error("Error loading vehicles:", error)
+    }
+  }
+
+  function addStation(station: StationListEntry) {
+    if (disabled || selectedStationIds.has(station.stationId)) return
+    selectedStations.push({
+      kind: "bike",
+      stationId: station.stationId,
+      name: station.name,
+      customName: ""
+    })
+  }
+
+  function removeStation(station: { stationId: string }) {
+    selectedStations = selectedStations.filter((s) => s.stationId !== station.stationId)
+  }
+
+  function flyTo(lat: number, lon: number) {
+    map?.flyTo({ center: [lon, lat], zoom: Math.max(map.getZoom(), 16), duration: 600 })
+  }
+
+  function showPlace(next: Place | null) {
+    place = next
+    if (!next || !map) return
+    // The walking radius in view
+    const box = turf.bbox(turf.circle([next.lon, next.lat], NEAR_METERS * 1.1, { units: "meters" }))
+    map.fitBounds(box as [number, number, number, number], { padding: 24, duration: 600 })
   }
 
   /** The line badges drawn along the lines, from TCL's pictograms */
@@ -414,6 +552,7 @@
   async function loadBikeStationIds() {
     try {
       const stations = await api.listStations()
+      bikeStations = stations
       bikeStationIds = new Set(stations.map((station) => station.stationId))
     } catch {
       // No bike-share feed; nothing to hide
@@ -554,7 +693,30 @@
     }
   })
 
+  // The focused line's vehicles, now and every few seconds while it stays open
+  $effect(() => {
+    const routeId = focusedRouteId
+    if (!routeId) {
+      vehicles = null
+      vehiclesRouteId = null
+      return
+    }
+    if (vehiclesRouteId !== routeId) vehicles = null
+
+    const controller = new AbortController()
+    loadVehicles(routeId, controller.signal)
+    const timer = setInterval(() => {
+      if (document.visibilityState === "visible") loadVehicles(routeId, controller.signal)
+    }, VEHICLE_REFRESH_MS)
+    return () => {
+      controller.abort()
+      clearInterval(timer)
+    }
+  })
+
   onMount(() => {
+    loadAlerts()
+    const alertsTimer = setInterval(loadAlerts, 120_000)
     loadBikeStationIds()
     getServiceAreas()
     loadNetwork()
@@ -567,6 +729,7 @@
       )
       initialLines.forEach((id) => showLine(id, { zoom: false }))
     })
+    return () => clearInterval(alertsTimer)
   })
 </script>
 
@@ -653,6 +816,9 @@
             selectedStopIds={selectedStopIdsFor(model.route.routeId)}
             adding={addingStopId}
             {disabled}
+            alerts={focusedAlerts}
+            vehicles={vehiclesRouteId === model.route.routeId ? vehicles : null}
+            {vehiclesFetchedAt}
             ondirection={(key) => (diagramDirection[model.route.routeId] = key)}
             onpattern={(patternId) => (highlightedPattern[model.route.routeId] = patternId)}
             ononlythisdirection={(value) => (onlyOneDirection[model.route.routeId] = value)}
@@ -665,16 +831,44 @@
           />
         {/if}
 
+        {#if network}
+          <NearMe
+            {network}
+            categories={visibleCategories}
+            {bikeStations}
+            {selectedStationIds}
+            {disabled}
+            mapCenter={() => {
+              const center = map?.getCenter()
+              return center ? { lat: center.lat, lon: center.lng } : null
+            }}
+            onplace={showPlace}
+            onopenline={(route) => {
+              const known = routes.find((r) => r.routeId === route.routeId) ?? route
+              if (shownRouteIds.includes(known.routeId) && focusedRouteId === known.routeId) {
+                zoomToLine(known.routeId)
+                revealDiagram()
+              } else {
+                toggleLine(known)
+              }
+            }}
+            onflyto={flyTo}
+            onaddstation={addStation}
+            onremovestation={removeStation}
+          />
+        {/if}
+
         <LineBrowser
           {routes}
           shown={shownRouteIds}
           onDisplay={onDisplayRouteIds}
+          alerts={alertLevels}
           ontoggle={toggleLine}
         />
       {/if}
     </section>
 
-    {#if selected.length > 0}
+    {#if selected.length + selectedStations.length > 0}
       <h3 class="mb-2 scroll-m-20 text-2xl font-semibold tracking-tight">On your display</h3>
     {/if}
 
@@ -764,8 +958,26 @@
       </Card.Root>
     {/each}
 
+    {#if selectedStations.length > 0}
+      <Card.Root class="mb-3">
+        <Card.Header class="px-4 pb-2 pt-3">
+          <Card.Title class="flex items-center gap-2 text-lg">
+            <Bike size={18} /> Vélo'v stations
+          </Card.Title>
+        </Card.Header>
+        <Card.Content class="flex flex-col gap-2 p-4 pt-0">
+          {#each selectedStations as station (station.stationId)}
+            <label class="flex cursor-pointer items-center gap-2 text-sm">
+              <Checkbox checked onCheckedChange={() => removeStation(station)} />
+              {station.name}
+            </label>
+          {/each}
+        </Card.Content>
+      </Card.Root>
+    {/if}
+
     <div class="mt-4 flex flex-grow flex-col justify-end gap-3">
-      {#if selected.length > 0}
+      {#if selected.length + selectedStations.length > 0}
         <div transition:fly={{ duration: 300, y: 10 }}>
           <h3 class="mb-2 scroll-m-20 text-2xl font-semibold tracking-tight">Preview</h3>
           <RowPreview rows={previewRows} {timeOffsets} />
@@ -782,8 +994,10 @@
         <Button size="lg" variant="secondary" class="flex-grow" onclick={() => oncancel?.()}
           >Cancel</Button
         >
-        <Button size="lg" class="flex-grow" onclick={() => onsave?.(selected, timeOffsets)}
-          >Save</Button
+        <Button
+          size="lg"
+          class="flex-grow"
+          onclick={() => onsave?.(selected, timeOffsets, selectedStations)}>Save</Button
         >
       </div>
     </div>
@@ -838,6 +1052,7 @@
       onstyledata={(e) => {
         detectTextFont(e.target)
         addBadgeImages()
+        addIconImages()
       }}
       filterLayers={keepMapLayer}
       images={[{ id: "transit-arrow", data: arrowImage(), options: { pixelRatio: 2 } }]}
@@ -877,6 +1092,7 @@
           stopsById={networkLayers.stopsById}
           {textFont}
           {badgesReady}
+          alertsReady={iconsReady}
           dimmed={shownModels.length > 0}
           dark={$appearanceMode === "dark"}
           {selected}
@@ -921,6 +1137,19 @@
         </CircleLayer>
       </GeoJSON>
 
+      {#if bikeStationsVisible && bikeStations.length > 0}
+        <BikeStationLayers
+          stations={bikeStations}
+          selected={selectedStationIds}
+          {disabled}
+          iconReady={iconsReady}
+          {textFont}
+          dark={$appearanceMode === "dark"}
+          onadd={addStation}
+          onremove={removeStation}
+        />
+      {/if}
+
       <TransitLineLayers
         lines={layers.lines}
         stations={layers.stations}
@@ -934,6 +1163,50 @@
         {onRouteDeselected}
       />
 
+      <!-- The place searched around, and the walking radius -->
+      <GeoJSON id="transit-place" data={placeFeatures}>
+        <CircleLayer
+          id="transit-place-radius"
+          interactive={false}
+          paint={{
+            "circle-radius": [
+              "interpolate",
+              ["exponential", 2],
+              ["zoom"],
+              10,
+              placeRadiusAtZoom10,
+              20,
+              placeRadiusAtZoom10 * 1024
+            ],
+            "circle-color": "#0284c7",
+            "circle-opacity": 0.07,
+            "circle-stroke-color": "#0284c7",
+            "circle-stroke-opacity": 0.35,
+            "circle-stroke-width": 1.5
+          }}
+        />
+      </GeoJSON>
+
+      {#if place}
+        <!-- Above every layer -->
+        <Marker lngLat={[place.lon, place.lat]} zIndex={4}>
+          <span class="place-dot" title="Searched from here"></span>
+        </Marker>
+      {/if}
+
+      {#if focusedModel && vehicles && vehiclesRouteId === focusedModel.route.routeId}
+        <VehicleMarkers
+          model={focusedModel}
+          {vehicles}
+          direction={onlyOneDirection[focusedModel.route.routeId]
+            ? (diagramDirection[focusedModel.route.routeId] ??
+              focusedModel.directions[0]?.key ??
+              null)
+            : null}
+          now={vehiclesFetchedAt}
+        />
+      {/if}
+
       {#if network || shownModels.length > 0}
         <Control position="top-right">
           <div class="hidden sm:block">
@@ -943,6 +1216,16 @@
               available={availableCategories}
               ontoggle={toggleCategory}
               lineOpen={shownModels.length > 0}
+              bikeStations={bikeStations.length > 0
+                ? {
+                    visible: bikeStationsVisible,
+                    ontoggle: () => (bikeStationsVisible = !bikeStationsVisible)
+                  }
+                : null}
+              hasAlerts={hasMapAlerts}
+              vehiclesShown={!!vehicles &&
+                vehicles.length > 0 &&
+                vehiclesRouteId === focusedRouteId}
             />
           </div>
         </Control>
@@ -1001,6 +1284,18 @@
 </div>
 
 <style>
+  .place-dot {
+    display: block;
+    width: 16px;
+    height: 16px;
+    border-radius: 9999px;
+    background: #0284c7;
+    border: 3px solid white;
+    box-shadow:
+      0 0 0 6px rgb(2 132 199 / 0.25),
+      0 1px 4px rgb(0 0 0 / 0.4);
+  }
+
   .route-chooser {
     max-height: 50vh;
     overflow-y: auto;

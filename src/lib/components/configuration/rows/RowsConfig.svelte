@@ -123,9 +123,17 @@
   let transitMax = $derived(MAX_ROWS - bikeRows.length - (transitRows.length - uniqueRoutes.length))
   let bikeMax = $derived(MAX_ROWS - transitRows.length)
 
-  function saveTransit(routes: RouteAtStop[], timeOffsets: Record<string, number>) {
+  /** Lines and Vélo'v stations both come from the transit map */
+  function saveTransit(
+    routes: RouteAtStop[],
+    timeOffsets: Record<string, number>,
+    stations: BikeRow[]
+  ) {
     const kept = rows.flatMap((row): DisplayRow[] => {
-      if (row.kind !== "transit") return [row]
+      if (row.kind === "bike") {
+        const station = stations.find((s) => s.stationId === row.stationId)
+        return station ? [{ ...row, name: station.name }] : []
+      }
       const route = routes.find((r) => isSameRouteAtStop(r, row))
       return route ? [{ ...row, ...route }] : []
     })
@@ -134,8 +142,11 @@
         (route) => !kept.some((row) => row.kind === "transit" && isSameRouteAtStop(row, route))
       )
       .map((route): TransitRow => ({ kind: "transit", ...route, customName: "" }))
+    const addedStations = stations.filter(
+      (station) => !kept.some((row) => row.kind === "bike" && row.stationId === station.stationId)
+    )
 
-    setRows([...kept, ...added])
+    setRows([...kept, ...added, ...addedStations])
     $config.stopTimeOffsets = timeOffsets
     $config.routeStyles = $config.routeStyles.filter((style) =>
       allRows($config).some((row) => row.kind === "transit" && row.routeId === style.routeId)
@@ -202,7 +213,8 @@
     <RouteStopChooser
       config={$config}
       initial={uniqueRoutes}
-      maxSelected={transitMax}
+      initialStations={bikeRows}
+      maxSelected={transitMax + bikeRows.length}
       onsave={saveTransit}
       oncancel={() => (editor = "none")}
     />

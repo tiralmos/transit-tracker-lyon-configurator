@@ -132,6 +132,23 @@ export interface Alert {
   activeUntil: number | null
 }
 
+/** A vehicle of a line, where the real-time feed last saw it */
+export interface Vehicle {
+  vehicleId: string
+  tripId: string | null
+  directionId: number | null
+  headsign: string | null
+  lat: number
+  lon: number
+  /** Degrees clockwise from north */
+  bearing: number | null
+  /** The stop it is at, or heading to */
+  stopId: string | null
+  atStop: boolean
+  /** Unix time */
+  updatedAt: number | null
+}
+
 export type WeatherKind = "clear" | "partly" | "cloudy" | "fog" | "rain" | "snow" | "storm"
 
 export interface Weather {
@@ -208,6 +225,30 @@ class TransitTrackerApi {
     }
     const { alerts } = await response.json()
     return alerts
+  }
+
+  /** Every active disruption, on every line. Empty with an API that can't list them. */
+  async listAlerts(signal?: AbortSignal): Promise<Alert[]> {
+    const response = await fetch(`${this.baseUrl}/alerts`, { signal })
+    if (response.status === 404) return []
+    if (!response.ok) {
+      throw new Error(`Error fetching alerts: ${response.statusText}`)
+    }
+    const { alerts } = await response.json()
+    return alerts
+  }
+
+  /** Where a line's vehicles are now. Empty with an API that has no vehicle positions. */
+  async getVehicles(routeId: string, signal?: AbortSignal): Promise<Vehicle[]> {
+    const response = await fetch(`${this.baseUrl}/routes/${encodeURIComponent(routeId)}/vehicles`, {
+      signal
+    })
+    if (response.status === 404) return []
+    if (!response.ok) {
+      throw new Error(`Error fetching the line's vehicles: ${response.statusText}`)
+    }
+    const { vehicles } = await response.json()
+    return vehicles
   }
 
   async getWeather(lat: number, lon: number, signal?: AbortSignal): Promise<Weather> {

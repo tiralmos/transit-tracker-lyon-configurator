@@ -1,5 +1,6 @@
 <script lang="ts">
-  import type { RouteSummary } from "$lib/api"
+  import type { AlertLevel, RouteSummary } from "$lib/api"
+  import { ALERT_COLORS } from "$lib/transit/map-icons"
   import { groupLines, type LineCategoryId } from "$lib/transit/lines"
   import { Input } from "$lib/components/ui/input"
   import { ChevronRight, Eye, Search } from "@lucide/svelte"
@@ -12,10 +13,18 @@
     shown: string[]
     /** Lines already on the display */
     onDisplay: Set<string>
+    /** Each disrupted line's worst disruption */
+    alerts?: Map<string, AlertLevel>
     ontoggle: (route: RouteSummary) => void
   }
 
-  let { routes, shown, onDisplay, ontoggle }: Props = $props()
+  let { routes, shown, onDisplay, alerts = new Map(), ontoggle }: Props = $props()
+
+  const ALERT_WORDS: Record<AlertLevel, string> = {
+    severe: "interrupted",
+    warning: "disrupted",
+    info: "information"
+  }
 
   let query = $state("")
 
@@ -83,6 +92,17 @@
         />
         <span class="whitespace-nowrap font-semibold">{group.category.label}</span>
         <span class="text-xs text-muted-foreground">{group.lines.length}</span>
+        {#if group.lines.some((line) => alerts.get(line.routeId) === "severe" || alerts.get(line.routeId) === "warning")}
+          {@const count = group.lines.filter(
+            (line) =>
+              alerts.get(line.routeId) === "severe" || alerts.get(line.routeId) === "warning"
+          ).length}
+          <span
+            class="shrink-0 rounded bg-amber-100 px-1.5 py-0.5 text-[11px] font-medium text-amber-900 dark:bg-amber-900/40 dark:text-amber-200"
+          >
+            {count} disrupted
+          </span>
+        {/if}
         <span class="ml-auto hidden min-w-0 truncate text-xs text-muted-foreground sm:inline">
           {group.category.description}
         </span>
@@ -100,10 +120,55 @@
               aria-pressed={isShown}
               title="{isShown ? 'Hide' : 'Show'} line {route.name}{route.longName
                 ? ` (${route.longName})`
-                : ''} on the map"
+                : ''} on the map{alerts.has(route.routeId)
+                ? ` · ${ALERT_WORDS[alerts.get(route.routeId)!]}`
+                : ''}"
               onclick={() => ontoggle(route)}
             >
               <LineBadge {route} variant="line" />
+              {#if alerts.has(route.routeId)}
+                {@const level = alerts.get(route.routeId)!}
+                <svg
+                  class="absolute -bottom-1.5 -right-1.5 h-3.5 w-3.5"
+                  viewBox="0 0 20 20"
+                  aria-label="Line {route.name}: {ALERT_WORDS[level]}"
+                >
+                  {#if level === "info"}
+                    <circle
+                      cx="10"
+                      cy="10"
+                      r="8.2"
+                      fill={ALERT_COLORS.info}
+                      stroke="white"
+                      stroke-width="2"
+                    />
+                    <text
+                      x="10"
+                      y="14.4"
+                      text-anchor="middle"
+                      font-size="12"
+                      font-weight="700"
+                      fill="white">i</text
+                    >
+                  {:else}
+                    <path
+                      d="M10 1.8 18.6 17H1.4Z"
+                      fill={ALERT_COLORS[level]}
+                      stroke="white"
+                      stroke-width="2"
+                      stroke-linejoin="round"
+                    />
+                    <text
+                      x="10"
+                      y="15.6"
+                      text-anchor="middle"
+                      font-size="11"
+                      font-weight="700"
+                      fill={level === "warning" ? "#1d1d1b" : "white"}>!</text
+                    >
+                  {/if}
+                </svg>
+              {/if}
               {#if onDisplay.has(route.routeId)}
                 <span
                   class="absolute -right-1 -top-1 h-2.5 w-2.5 rounded-full border-2 border-background bg-green-500"
@@ -118,7 +183,7 @@
   {/each}
 
   <p class="flex items-center gap-1 text-xs text-muted-foreground">
-    <Eye size={14} /> Click a line, here or on the map, to see its stops. A green dot means it's already
-    on your display.
+    <Eye size={14} class="shrink-0" /> Click a line, here or on the map, to see its stops. A green dot
+    means it's already on your display; a warning sign, that it's disrupted.
   </p>
 </div>

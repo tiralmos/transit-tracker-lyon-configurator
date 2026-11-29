@@ -2,6 +2,7 @@
   import { ChevronDown } from "@lucide/svelte"
   import { LINE_CATEGORIES, type LineCategoryId } from "$lib/transit/lines"
   import ModeSign from "./ModeSign.svelte"
+  import { ALERT_COLORS, BIKE_COLOR } from "$lib/transit/map-icons"
 
   interface Props {
     dark: boolean
@@ -12,9 +13,24 @@
     ontoggle: (id: LineCategoryId) => void
     /** A line is open: explain how its directions are drawn */
     lineOpen: boolean
+    /** Vélo'v stations: null when there are none */
+    bikeStations?: { visible: boolean; ontoggle: () => void } | null
+    /** Some lines on the map are disrupted */
+    hasAlerts?: boolean
+    /** The open line's vehicles are on the map */
+    vehiclesShown?: boolean
   }
 
-  let { dark, visible, available, ontoggle, lineOpen }: Props = $props()
+  let {
+    dark,
+    visible,
+    available,
+    ontoggle,
+    lineOpen,
+    bikeStations = null,
+    hasAlerts = false,
+    vehiclesShown = false
+  }: Props = $props()
 
   let open = $state(true)
   let dotFill = $derived(dark ? "#1f1f1f" : "#ffffff")
@@ -58,6 +74,27 @@
         </label>
       {/each}
 
+      {#if bikeStations}
+        <label
+          class="flex cursor-pointer items-center gap-2 rounded px-1 py-0.5 hover:bg-muted {bikeStations.visible
+            ? ''
+            : 'opacity-50'}"
+        >
+          <input
+            type="checkbox"
+            class="h-3 w-3 accent-foreground"
+            checked={bikeStations.visible}
+            onchange={bikeStations.ontoggle}
+          />
+          <span
+            class="flex h-3.5 w-3.5 items-center justify-center rounded-full text-[8px] font-bold text-white"
+            style="background: {BIKE_COLOR}"
+            aria-hidden="true">V</span
+          >
+          <span class="truncate">Vélo'v stations</span>
+        </label>
+      {/if}
+
       <div class="mt-1 flex flex-col gap-1 border-t px-1 pt-1.5 text-muted-foreground">
         <div class="flex items-center gap-2">
           <svg width="18" height="12" aria-hidden="true">
@@ -71,6 +108,28 @@
           </svg>
           Connection
         </div>
+        {#if hasAlerts && !lineOpen}
+          <div class="flex items-center gap-2">
+            <svg width="18" height="12" viewBox="-4 0 28 20" aria-hidden="true">
+              <path
+                d="M10 1.8 18.6 17H1.4Z"
+                fill={ALERT_COLORS.warning}
+                stroke="white"
+                stroke-width="2"
+                stroke-linejoin="round"
+              />
+            </svg>
+            Disrupted line
+          </div>
+        {/if}
+        {#if vehiclesShown}
+          <div class="flex items-center gap-2">
+            <svg width="18" height="12" aria-hidden="true">
+              <circle cx="9" cy="6" r="5" fill={ink} stroke={dotFill} stroke-width="1.5" />
+            </svg>
+            Vehicle, live
+          </div>
+        {/if}
         {#if lineOpen}
           <div class="flex items-center gap-2">
             <svg width="18" height="12" aria-hidden="true">

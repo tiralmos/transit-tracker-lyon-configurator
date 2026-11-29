@@ -7,7 +7,12 @@
   } from "$lib/transit/line-map"
   import { Button } from "$lib/components/ui/button"
   import { Check, LoaderCircle, Plus, Shuffle, X, ZoomIn } from "@lucide/svelte"
+  import type { Alert, Vehicle } from "$lib/api"
+  import { classifyLine } from "$lib/transit/lines"
+  import { placeVehiclesOnDiagram, seenAgo } from "$lib/transit/vehicles"
   import LineBadge from "./LineBadge.svelte"
+  import AlertList from "./AlertList.svelte"
+  import ModeIcon from "./ModeIcon.svelte"
 
   interface Props {
     model: LineModel
@@ -20,6 +25,12 @@
     /** Stop being added right now */
     adding: string | null
     disabled: boolean
+    /** The line's active disruptions */
+    alerts?: Alert[]
+    /** Where its vehicles are now (null: the feed doesn't say) */
+    vehicles?: Vehicle[] | null
+    /** When the vehicles were fetched, in milliseconds */
+    vehiclesFetchedAt?: number
     ondirection: (key: string) => void
     /** The variant picked (routeId|patternId), or null for the main route */
     onpattern: (patternId: string | null) => void
@@ -39,6 +50,9 @@
     selectedStopIds,
     adding,
     disabled,
+    alerts = [],
+    vehicles = null,
+    vehiclesFetchedAt = 0,
     ondirection,
     onpattern,
     ononlythisdirection,
@@ -79,6 +93,21 @@
   )
   let differsByDirection = $derived(oneWayCounts.some((c) => c.count > 0))
 
+  let category = $derived(classifyLine(model.route).category)
+  let vehiclesHere = $derived(
+    vehicles && current
+      ? placeVehiclesOnDiagram(vehicles, current.key, entries)
+      : new Map<number, never[]>()
+  )
+  let vehicleCount = $derived(
+    Array.from(vehiclesHere.values()).reduce((sum, list) => sum + list.length, 0)
+  )
+  let latestPosition = $derived(
+    vehicles && vehicles.length > 0
+      ? Math.max(...vehicles.map((v) => v.updatedAt ?? 0)) || null
+      : null
+  )
+
   function percent(share: number) {
     return share >= 0.995 ? "all trips" : `${Math.max(1, Math.round(share * 100))}% of trips`
   }
@@ -112,6 +141,8 @@
     </p>
   {:else}
     <div class="flex flex-col gap-2 px-3 pt-3">
+      <AlertList {alerts} />
+
       <div class="flex flex-wrap gap-1.5" role="tablist" aria-label="Direction">
         {#each model.directions as d (d.key)}
           <button
@@ -154,6 +185,27 @@
         </div>
       {/if}
 
+      {#if vehicles !== null}
+        <div class="flex items-center gap-2 text-sm" aria-live="polite">
+          <span class="live-dot" class:idle={vehicleCount === 0} aria-hidden="true"></span>
+          {#if vehicleCount === 0}
+            <span class="text-muted-foreground"
+              >No vehicle towards {current.headsign} right now</span
+            >
+          {:else}
+            <span>
+              <strong>{vehicleCount}</strong>
+              {vehicleCount === 1 ? "vehicle" : "vehicles"} towards {current.headsign} now
+            </span>
+          {/if}
+          {#if latestPosition}
+            <span class="ml-auto shrink-0 text-xs text-muted-foreground">
+              {seenAgo(latestPosition, vehiclesFetchedAt)}
+            </span>
+          {/if}
+        </div>
+      {/if}
+
       {#if current.patterns.length > 1}
         <div class="flex flex-col gap-1">
           <span class="text-xs font-medium text-muted-foreground">
@@ -179,8 +231,11 @@
       {/if}
     </div>
 
-    <ol class="diagram mt-2 pb-2" style="--line-color: {model.colors.background}">
-      {#each entries as entry (entry.stopId + entry.station.key)}
+    <ol
+      class="diagram mt-2 pb-2"
+      style="--line-color: {model.colors.background}; --line-text: {model.colors.text}"
+    >
+      {#each entries as entry, index (entry.stopId + entry.station.key)}
         {@const onDisplay = selectedStopIds.has(entry.stopId)}
         {@const variantOnly = patternIndex > 0 && !mainKeys.has(entry.station.key)}
         <li
@@ -190,6 +245,15 @@
           onmouseenter={() => onhover(entry)}
           onmouseleave={() => onhover(null)}
         >
+          {#each vehiclesHere.get(index) ?? [] as { vehicle, atStation } (vehicle.vehicleId)}
+            <span
+              class="vehicle"
+              class:between={!atStation}
+              title={atStation ? `At ${entry.station.name}` : `Arriving at ${entry.station.name}`}
+            >
+              <ModeIcon {category} size={11} />
+            </span>
+          {/each}
           <span
             class="dot"
             class:terminus={entry.isFirst || entry.isLast}
@@ -256,6 +320,52 @@
 </div>
 
 <style>
+  .vehicle {
+    /* On the line: at the station's dot, or halfway from the one above */
+    position: absolute;
+    left: calc(1.2rem + 3px);
+    top: 50%;
+    width: 20px;
+    height: 20px;
+    transform: translate(-50%, -50%);
+    display: flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 9999px;
+    background: var(--line-color);
+    color: var(--line-text, white);
+    border: 2px solid hsl(var(--background));
+    box-shadow: 0 0 0 1.5px var(--line-color);
+    z-index: 2;
+
+    &.between {
+      top: 0;
+    }
+  }
+
+  .live-dot {
+    width: 8px;
+    height: 8px;
+    border-radius: 9999px;
+    background: #16a34a;
+    box-shadow: 0 0 0 0 rgb(22 163 74 / 0.6);
+    animation: pulse 2s infinite;
+
+    &.idle {
+      background: #9ca3af;
+      animation: none;
+    }
+  }
+
+  @keyframes pulse {
+    70% {
+      box-shadow: 0 0 0 6px rgb(22 163 74 / 0);
+    }
+    100% {
+      box-shadow: 0 0 0 0 rgb(22 163 74 / 0);
+    }
+  }
+
   .diagram li::before {
     /* The line: a vertical bar through the dots */
     content: "";

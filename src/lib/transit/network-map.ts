@@ -1,4 +1,4 @@
-import type { NetworkMap, Stop } from "$lib/api"
+import type { Alert, AlertLevel, NetworkMap, Stop } from "$lib/api"
 import type { Feature, FeatureCollection, LineString, Point } from "geojson"
 import { groupStations } from "./line-map"
 import { classifyLine, lineCategory, lineColors, linePictogram, type LineCategoryId } from "./lines"
@@ -18,6 +18,8 @@ export interface NetworkLineProperties {
   sortKey: number
   /** Follows the streets; false: straight lines between the stops */
   fitted: boolean
+  /** Its worst disruption shown on the map ("severe", "warning"), or "" */
+  alert: string
 }
 
 export interface NetworkStationProperties {
@@ -34,6 +36,22 @@ export interface NetworkStationProperties {
   interchange: boolean
 }
 
+const LEVEL_ORDER: AlertLevel[] = ["severe", "warning", "info"]
+
+/** Each line's worst active disruption */
+export function worstAlertByRoute(alerts: readonly Alert[]) {
+  const worst = new Map<string, AlertLevel>()
+  for (const alert of alerts) {
+    for (const routeId of alert.routeIds) {
+      const current = worst.get(routeId)
+      if (!current || LEVEL_ORDER.indexOf(alert.level) < LEVEL_ORDER.indexOf(current)) {
+        worst.set(routeId, alert.level)
+      }
+    }
+  }
+  return worst
+}
+
 export function badgeImageId(name: string) {
   return `line-badge-${name}`
 }
@@ -43,7 +61,11 @@ export function badgeImageId(name: string) {
  * the least to the most prominent mode, and the stations of the main lines
  * (stops with the same name next to each other are one station).
  */
-export function buildNetworkLayers(network: NetworkMap, visible: Set<LineCategoryId>) {
+export function buildNetworkLayers(
+  network: NetworkMap,
+  visible: Set<LineCategoryId>,
+  alerts: Map<string, AlertLevel> = new Map()
+) {
   const stopsById = new Map(network.stops.map((stop) => [stop.stopId, stop]))
   const lines: Feature<LineString, NetworkLineProperties>[] = []
 
@@ -57,6 +79,9 @@ export function buildNetworkLayers(network: NetworkMap, visible: Set<LineCategor
     const { rank } = lineCategory(category)
     const color = lineColors(line.route).background
     const pictogram = linePictogram(line.route)
+    // Information (a lift out of order...) stays off the map: only the line's view lists it
+    const level = alerts.get(line.route.routeId)
+    const alert = level === "severe" || level === "warning" ? level : ""
 
     for (const path of line.paths) {
       if (path.coordinates.length < 2) continue
@@ -71,7 +96,8 @@ export function buildNetworkLayers(network: NetworkMap, visible: Set<LineCategor
           color,
           badge: pictogram ? badgeImageId(pictogram.name) : "",
           sortKey: rank * 2 + (path.fitted ? 1 : 0),
-          fitted: path.fitted
+          fitted: path.fitted,
+          alert
         }
       })
 

@@ -14,6 +14,8 @@
     textFont: string[] | null
     /** Line badges were added to the map as images */
     badgesReady: boolean
+    /** Warning signs were added to the map as images */
+    alertsReady: boolean
     /** Faded, under the lines picked in the list */
     dimmed: boolean
     dark: boolean
@@ -32,6 +34,7 @@
     stopsById,
     textFont,
     badgesReady,
+    alertsReady,
     dimmed,
     dark,
     selected,
@@ -200,6 +203,26 @@
         "icon-size": 0.85,
         "icon-padding": 4,
         "symbol-sort-key": ["-", 10, ["get", "rank"]]
+      }}
+    />
+  {/if}
+
+  {#if alertsReady && !dimmed}
+    <!-- Disrupted lines: a warning sign along them -->
+    <SymbolLayer
+      {beforeId}
+      id="network-lines-alerts"
+      filter={["!=", ["get", "alert"], ""]}
+      minzoom={10.5}
+      interactive={false}
+      layout={{
+        "symbol-placement": "line",
+        "symbol-spacing": 260,
+        "icon-image": ["concat", "alert-", ["get", "alert"]],
+        "icon-rotation-alignment": "viewport",
+        "icon-size": ["interpolate", ["linear"], ["zoom"], 10.5, 0.75, 14, 1],
+        "icon-padding": 2,
+        "symbol-sort-key": ["match", ["get", "alert"], "severe", 0, 1]
       }}
     />
   {/if}
