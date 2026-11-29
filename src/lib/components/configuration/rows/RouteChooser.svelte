@@ -3,6 +3,7 @@
   import Skeleton from "../../Skeleton.svelte"
   import { Button } from "$lib/components/ui/button"
   import { api, type Route, type Stop } from "$lib/api"
+  import LineBadge from "../lines/LineBadge.svelte"
 
   interface Props {
     shown: boolean
@@ -98,7 +99,16 @@
           disabled={!routeSelected && disabled}
         />
         <div class="-mt-[3px]">
-          <strong>Line {route.name}</strong>
+          <LineBadge
+            size="sm"
+            route={{
+              name: route.name,
+              longName: null,
+              color: route.color,
+              textColor: route.textColor ?? null,
+              type: route.type ?? null
+            }}
+          />
           {#each route.headsigns as headsign}
             <div class="headsign"><strong>→</strong> {headsign}</div>
           {/each}
@@ -131,6 +141,6 @@
   .route label {
     display: flex;
     align-items: flex-start;
-    gap: 2px;
+    gap: 6px;
   }
 </style>

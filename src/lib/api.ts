@@ -58,7 +58,47 @@ export interface Route {
   routeId: string
   name: string
   color: string | null
+  /** Missing on API versions without line maps */
+  textColor?: string | null
+  type?: number | null
   headsigns: string[]
+}
+
+/** A line of the network, from the line catalog */
+export interface RouteSummary {
+  routeId: string
+  name: string
+  longName: string | null
+  color: string | null
+  textColor: string | null
+  /** GTFS route_type, null if unknown */
+  type: number | null
+  sortOrder: number | null
+}
+
+/** One distinct stop sequence of a line, in one direction */
+export interface RoutePattern {
+  patternId: string
+  directionId: number | null
+  headsign: string
+  tripCount: number
+  stopIds: string[]
+  /** [lon, lat] path from the feed's shapes, or null (straight lines between stops) */
+  shape: [number, number][] | null
+}
+
+export interface RouteMap {
+  route: RouteSummary
+  patterns: RoutePattern[]
+  stops: Stop[]
+}
+
+/** The API answers 404 here when it predates line maps */
+export class LineMapsUnavailableError extends Error {
+  constructor() {
+    super("This API server has no line maps. Update it to the latest version.")
+    this.name = "LineMapsUnavailableError"
+  }
 }
 
 export type AlertLevel = "severe" | "warning" | "info"
@@ -164,6 +204,27 @@ class TransitTrackerApi {
     const response = await fetch(`${this.baseUrl}/stops/${encodeURIComponent(stopId)}/routes`)
     if (!response.ok) {
       throw new Error(`Error fetching routes for stop: ${response.statusText}`)
+    }
+    return response.json()
+  }
+
+  async listRoutes(signal?: AbortSignal): Promise<RouteSummary[]> {
+    const response = await fetch(`${this.baseUrl}/routes`, { signal })
+    if (response.status === 404) {
+      throw new LineMapsUnavailableError()
+    }
+    if (!response.ok) {
+      throw new Error(`Error fetching lines: ${response.statusText}`)
+    }
+    return response.json()
+  }
+
+  async getRouteMap(routeId: string, signal?: AbortSignal): Promise<RouteMap> {
+    const response = await fetch(`${this.baseUrl}/routes/${encodeURIComponent(routeId)}/map`, {
+      signal
+    })
+    if (!response.ok) {
+      throw new Error(`Error fetching the map of the line: ${response.statusText}`)
     }
     return response.json()
   }

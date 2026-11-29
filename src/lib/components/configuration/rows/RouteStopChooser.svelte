@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Control, DefaultMarker, FillLayer, GeoJSON, LineLayer } from "svelte-maplibre"
+  import { CircleLayer, Control, FillLayer, GeoJSON, LineLayer, Popup } from "svelte-maplibre"
   import { MapLibre, type Map as MapLibreMap } from "svelte-maplibre"
   import RowPreview from "./RowPreview.svelte"
   import type { ConfigState, RouteAtStop, TransitRow } from "$lib/state"
@@ -13,13 +13,27 @@
   import { mode as appearanceMode } from "mode-watcher"
   import type { BBox, FeatureCollection } from "geojson"
   import * as turf from "@turf/turf"
-  import { api, type Stop } from "$lib/api"
+  import { api, LineMapsUnavailableError, type RouteSummary, type Stop } from "$lib/api"
   import { onMount } from "svelte"
   import { LoaderCircle, TriangleAlert } from "@lucide/svelte"
   import * as Tooltip from "$lib/components/ui/tooltip"
-  import RouteChooserPopup from "./RouteChooserPopup.svelte"
+  import RouteChooser from "./RouteChooser.svelte"
   import AddressSearch from "./AddressSearch.svelte"
-  import { fly, slide } from "svelte/transition"
+  import { fly } from "svelte/transition"
+  import { toast } from "svelte-sonner"
+  import LineBrowser from "../lines/LineBrowser.svelte"
+  import LineDiagram from "../lines/LineDiagram.svelte"
+  import LineBadge from "../lines/LineBadge.svelte"
+  import TransitLineLayers from "../lines/TransitLineLayers.svelte"
+  import MapLegend from "../lines/MapLegend.svelte"
+  import {
+    buildLineLayers,
+    buildLineModel,
+    lineBounds,
+    type DiagramEntry,
+    type LineModel
+  } from "$lib/transit/line-map"
+  import { arrowImage } from "$lib/transit/map-images"
 
   interface Props {
     config: ConfigState
@@ -56,6 +70,220 @@
   let mapStyle = $derived($appearanceMode === "dark" ? "dark-matter-gl" : "positron-gl")
 
   let needsZoomIn = $state(true)
+
+  // --- Lines drawn on the map
+  /** Lines drawn on the map at most at once: more is unreadable */
+  const MAX_SHOWN_LINES = 8
+
+  let routes: RouteSummary[] = $state([])
+  let routesState: "loading" | "loaded" | "unavailable" | "error" = $state("loading")
+  let shownRouteIds: string[] = $state([])
+  // Raw: the models are big and only ever replaced, never changed in place
+  let models: Record<string, LineModel> = $state.raw({})
+  let loadingLines: string[] = $state([])
+  let focusedRouteId: string | null = $state(null)
+  let diagramDirection: Record<string, string> = $state({})
+  let onlyOneDirection: Record<string, boolean> = $state({})
+  let hoveredStation: string | null = $state(null)
+  let addingStopId: string | null = $state(null)
+  let textFont: string[] | null = $state(null)
+  /** Variant picked in each line's diagram (null: the main route) */
+  let highlightedPattern: Record<string, string | null> = $state({})
+  let diagramElement: HTMLElement | undefined = $state()
+
+  let shownModels = $derived(shownRouteIds.flatMap((id) => (models[id] ? [models[id]] : [])))
+  let focusedModel = $derived(focusedRouteId ? models[focusedRouteId] : undefined)
+  let onDisplayRouteIds = $derived(new Set(selected.map((r) => r.routeId)))
+
+  let layers = $derived(
+    buildLineLayers(shownModels, {
+      directionFilter: Object.fromEntries(
+        shownRouteIds.map((id) => [
+          id,
+          onlyOneDirection[id] ? (diagramDirection[id] ?? models[id]?.directions[0]?.key) : "all"
+        ])
+      ),
+      focusedRouteId: shownModels.length > 1 ? focusedRouteId : null,
+      highlightedPatterns: new Set(
+        Object.values(highlightedPattern).filter((id): id is string => id !== null)
+      ),
+      selected: new Set(selected.map((r) => `${r.routeId}|${r.stopId}`))
+    })
+  )
+  let lineStopsById = $derived(new Map(layers.stops.map((stop) => [stop.stopId, stop])))
+
+  let nearbyStops = $derived({
+    type: "FeatureCollection",
+    features: stopGroups.map((stops) => ({
+      type: "Feature",
+      geometry: { type: "Point", coordinates: [stops[0].lon, stops[0].lat] },
+      properties: { stopIds: JSON.stringify(stops.map((stop) => stop.stopId)) }
+    }))
+  } as FeatureCollection)
+  let nearbyStopsById = $derived(new Map(stopGroups.flat().map((stop) => [stop.stopId, stop])))
+
+  async function loadRoutes() {
+    routesState = "loading"
+    try {
+      routes = await api.listRoutes()
+      routesState = "loaded"
+    } catch (error) {
+      routesState = error instanceof LineMapsUnavailableError ? "unavailable" : "error"
+      console.error("Error loading lines:", error)
+    }
+  }
+
+  async function showLine(routeId: string, { zoom = true } = {}) {
+    if (!shownRouteIds.includes(routeId)) {
+      if (shownRouteIds.length >= MAX_SHOWN_LINES) {
+        toast.info(`At most ${MAX_SHOWN_LINES} lines fit on the map at once. Hide one first.`)
+        return
+      }
+      shownRouteIds.push(routeId)
+    }
+    focusedRouteId = routeId
+
+    if (!models[routeId]) {
+      loadingLines.push(routeId)
+      try {
+        models = { ...models, [routeId]: buildLineModel(await api.getRouteMap(routeId)) }
+      } catch (error) {
+        console.error("Error loading the line map:", error)
+        toast.error("Couldn't load this line's map. Try again in a moment.")
+        hideLine(routeId)
+        return
+      } finally {
+        loadingLines = loadingLines.filter((id) => id !== routeId)
+      }
+    }
+
+    if (zoom) zoomToLine(routeId)
+  }
+
+  function hideLine(routeId: string) {
+    shownRouteIds = shownRouteIds.filter((id) => id !== routeId)
+    if (focusedRouteId === routeId) {
+      focusedRouteId = shownRouteIds[shownRouteIds.length - 1] ?? null
+    }
+  }
+
+  function revealDiagram() {
+    // Wait for the diagram to render, then bring it into view
+    setTimeout(() => diagramElement?.scrollIntoView({ behavior: "smooth", block: "start" }), 50)
+  }
+
+  function toggleLine(route: RouteSummary) {
+    if (shownRouteIds.includes(route.routeId)) {
+      if (focusedRouteId === route.routeId) {
+        hideLine(route.routeId)
+      } else {
+        focusedRouteId = route.routeId
+        zoomToLine(route.routeId)
+        revealDiagram()
+      }
+    } else {
+      showLine(route.routeId).then(revealDiagram)
+    }
+  }
+
+  function zoomToLine(routeId: string) {
+    const model = models[routeId]
+    const bounds = model ? lineBounds(model) : null
+    if (bounds && map) {
+      map.fitBounds(bounds, { padding: 48, maxZoom: 16, duration: 600 })
+    }
+  }
+
+  function zoomToStation(entry: DiagramEntry) {
+    map?.flyTo({
+      center: [entry.station.lon, entry.station.lat],
+      zoom: Math.max(map.getZoom(), 16),
+      duration: 600
+    })
+  }
+
+  function selectedStopIdsFor(routeId: string) {
+    return new Set(selected.filter((r) => r.routeId === routeId).map((r) => r.stopId))
+  }
+
+  async function addFromDiagram(model: LineModel, entry: DiagramEntry) {
+    if (disabled) return
+    const stop = model.stopsById.get(entry.stopId)
+    if (!stop) return
+
+    addingStopId = entry.stopId
+    try {
+      // The headsigns at this very stop, like when picking it on the map
+      const routesAtStop = await api.getRoutesForStop(entry.stopId)
+      const route = routesAtStop.find((r) => r.routeId === model.route.routeId)
+      if (!route) {
+        toast.error(`Line ${model.route.name} has no departures listed at ${stop.name}.`)
+        return
+      }
+      if (!selected.some((r) => r.routeId === route.routeId && r.stopId === stop.stopId)) {
+        selected.push({
+          stopId: stop.stopId,
+          stopCode: stop.stopCode,
+          stopName: stop.name,
+          routeId: route.routeId,
+          routeName: route.name,
+          headsigns: route.headsigns,
+          color: route.color
+        })
+      }
+    } catch (error) {
+      console.error("Error adding the stop:", error)
+      toast.error("Couldn't add this stop. Try again in a moment.")
+    } finally {
+      addingStopId = null
+    }
+  }
+
+  function removeFromDiagram(model: LineModel, entry: DiagramEntry) {
+    const index = selected.findIndex(
+      (r) => r.routeId === model.route.routeId && r.stopId === entry.stopId
+    )
+    if (index !== -1) selected.splice(index, 1)
+  }
+
+  function onRouteSelected(route: RouteAtStop) {
+    selected.push(route)
+  }
+
+  function onRouteDeselected(route: RouteAtStop) {
+    const index = selected.findIndex(
+      (r) => r.routeId === route.routeId && r.stopId === route.stopId
+    )
+    if (index !== -1) selected.splice(index, 1)
+  }
+
+  /** The map's station point that holds this diagram entry's stop */
+  function stationKeyOnMap(entry: DiagramEntry) {
+    const feature = layers.stations.features.find((f) =>
+      (JSON.parse(f.properties.stopIds) as string[]).includes(entry.stopId)
+    )
+    return feature?.properties.key ?? null
+  }
+
+  function stopsFromProperties(properties: any, lookup: Map<string, Stop>): Stop[] {
+    if (!properties?.stopIds) return []
+    const ids: string[] = JSON.parse(properties.stopIds)
+    return ids.flatMap((id) => lookup.get(id) ?? [])
+  }
+
+  /** Stop names use the base map's own font, which its tile server is sure to have */
+  function detectTextFont(target: MapLibreMap) {
+    const fonts = target
+      .getStyle()
+      ?.layers?.flatMap((layer) =>
+        layer.type === "symbol" &&
+        Array.isArray(layer.layout?.["text-font"]) &&
+        layer.layout["text-font"].every((font: unknown) => typeof font === "string")
+          ? [layer.layout["text-font"] as string[]]
+          : []
+      )
+    textFont = fonts?.[0] ?? null
+  }
 
   const selectionGroupedByStop = $derived(Map.groupBy(selected, (r) => r.stopId).values())
 
@@ -188,6 +416,15 @@
   onMount(() => {
     loadBikeStationIds()
     getServiceAreas()
+    loadRoutes().then(() => {
+      if (routesState !== "loaded") return
+      // Draw the lines already on the display
+      const initialLines = Array.from(new Set(initial.map((r) => r.routeId))).slice(
+        0,
+        MAX_SHOWN_LINES
+      )
+      initialLines.forEach((id) => showLine(id, { zoom: false }))
+    })
   })
 </script>
 
@@ -201,9 +438,10 @@
       </h2>
 
       <p class="leading-6 [&:not(:first-child)]:mt-2">
-        Find your stop on the map (zoom in, or search an address), click it, then tick the lines you
-        want on your display. Each line becomes one row; you can reorder the rows and give them a
-        short name after saving.
+        Pick a line below to draw it on the map with all its stops, then add the stops you want from
+        its line diagram. You can also click any stop on the map (zoom in, or search an address).
+        Each line at a stop becomes one row; you can reorder the rows and give them a short name
+        after saving.
       </p>
 
       <p class="leading-6 [&:not(:first-child)]:mt-2">
@@ -213,39 +451,121 @@
       </p>
     </div>
 
-    {#each selectionGroupedByStop as routes}
+    <section class="mb-6 flex flex-col gap-3" aria-label="Lines">
+      {#if routesState === "loading"}
+        <div class="flex items-center gap-2 text-sm text-muted-foreground">
+          <LoaderCircle class="animate-spin" size={16} /> Loading the lines…
+        </div>
+      {:else if routesState === "unavailable"}
+        <div
+          class="rounded-md border border-amber-200 bg-amber-50 px-3 py-2 text-sm text-amber-900 dark:border-amber-900/50 dark:bg-amber-950/30 dark:text-amber-200"
+        >
+          Your API server doesn't have line maps yet. Update it to the latest version to browse
+          lines and see them on the map. Until then, click stops on the map to pick lines.
+        </div>
+      {:else if routesState === "error"}
+        <div class="text-sm text-red-500">
+          Couldn't load the lines.
+          <Button variant="secondary" size="xs" class="ml-2" onclick={loadRoutes}>Try again</Button>
+        </div>
+      {:else}
+        {#if shownRouteIds.length > 0}
+          <div class="flex flex-wrap items-center gap-1.5">
+            <span class="mr-1 text-sm font-medium">On the map:</span>
+            {#each shownRouteIds as routeId (routeId)}
+              {@const route = routes.find((r) => r.routeId === routeId) ?? models[routeId]?.route}
+              {#if route}
+                <button
+                  type="button"
+                  class="rounded-md p-0.5 {routeId === focusedRouteId
+                    ? 'ring-2 ring-foreground'
+                    : 'opacity-70 hover:opacity-100'}"
+                  title="Show the diagram of line {route.name}"
+                  onclick={() => {
+                    focusedRouteId = routeId
+                    zoomToLine(routeId)
+                  }}
+                >
+                  <LineBadge {route} size="sm" />
+                </button>
+              {/if}
+            {/each}
+            {#if loadingLines.length > 0}
+              <LoaderCircle class="animate-spin text-muted-foreground" size={16} />
+            {/if}
+          </div>
+        {/if}
+
+        {#if focusedModel}
+          {@const model = focusedModel}
+          <div bind:this={diagramElement} class="scroll-mt-4"></div>
+          <LineDiagram
+            {model}
+            direction={diagramDirection[model.route.routeId] ?? model.directions[0]?.key}
+            onlyThisDirection={onlyOneDirection[model.route.routeId] ?? false}
+            selectedStopIds={selectedStopIdsFor(model.route.routeId)}
+            adding={addingStopId}
+            {disabled}
+            ondirection={(key) => (diagramDirection[model.route.routeId] = key)}
+            onpattern={(patternId) => (highlightedPattern[model.route.routeId] = patternId)}
+            ononlythisdirection={(value) => (onlyOneDirection[model.route.routeId] = value)}
+            onadd={(entry) => addFromDiagram(model, entry)}
+            onremove={(entry) => removeFromDiagram(model, entry)}
+            onhover={(entry) => (hoveredStation = entry ? stationKeyOnMap(entry) : null)}
+            onzoomstation={zoomToStation}
+            onzoomline={() => zoomToLine(model.route.routeId)}
+            onclose={() => hideLine(model.route.routeId)}
+          />
+        {/if}
+
+        <LineBrowser
+          {routes}
+          shown={shownRouteIds}
+          onDisplay={onDisplayRouteIds}
+          ontoggle={toggleLine}
+        />
+      {/if}
+    </section>
+
+    {#if selected.length > 0}
+      <h3 class="mb-2 scroll-m-20 text-2xl font-semibold tracking-tight">On your display</h3>
+    {/if}
+
+    {#each selectionGroupedByStop as stopRoutes}
       <Card.Root class="mb-3">
         <Card.Header class="px-4 pb-2 pt-3">
           <Card.Title class="text-lg">
-            {routes[0].stopName}
-            {#if routes[0].stopCode}
-              ({routes[0].stopCode})
+            {stopRoutes[0].stopName}
+            {#if stopRoutes[0].stopCode}
+              ({stopRoutes[0].stopCode})
             {/if}
           </Card.Title>
         </Card.Header>
         <Card.Content class="p-4 pt-0">
           <div class="flex flex-col gap-2">
-            {#if timeOffsets[routes[0].stopId]}
+            {#if timeOffsets[stopRoutes[0].stopId]}
               <Label>Travel time in minutes</Label>
               <Input
                 type="number"
-                value={timeOffsets[routes[0].stopId]}
+                value={timeOffsets[stopRoutes[0].stopId]}
                 class="h-8 px-2 py-1"
-                oninput={(e) => (timeOffsets[routes[0].stopId] = parseInt(e.currentTarget.value))}
+                oninput={(e) =>
+                  (timeOffsets[stopRoutes[0].stopId] = parseInt(e.currentTarget.value))}
               />
             {:else}
               <Button
                 variant="secondary"
                 size="xs"
-                onclick={() => (timeOffsets[routes[0].stopId] = 1)}>Set travel time</Button
+                onclick={() => (timeOffsets[stopRoutes[0].stopId] = 1)}>Set travel time</Button
               >
             {/if}
           </div>
 
           <Separator class="my-4" />
 
-          {#each routes as route (route.routeId + route.stopId)}
+          {#each stopRoutes as route (route.routeId + route.stopId)}
             {@const hasDarkColor = route.color ? colorIsDark(route.color) : false}
+            {@const summary = routes.find((r) => r.routeId === route.routeId)}
             <div class="selected-route [&:not(:last-child)]:mb-2">
               <label class="flex cursor-pointer items-start gap-2">
                 <Checkbox
@@ -279,9 +599,13 @@
                       </Tooltip.Root>
                     </Tooltip.Provider>
                   {/if}
-                  <strong>
-                    Line {route.routeName}
-                  </strong>
+                  {#if summary}
+                    <LineBadge route={summary} size="sm" class="mr-1" />
+                  {:else}
+                    <strong>
+                      Line {route.routeName}
+                    </strong>
+                  {/if}
                   {#each route.headsigns as headsign}
                     <div class="headsign"><strong>→</strong> {headsign}</div>
                   {/each}
@@ -364,6 +688,8 @@
       standardControls
       class="h-full w-full"
       onmoveend={onMapMoved}
+      onstyledata={(e) => detectTextFont(e.target)}
+      images={[{ id: "transit-arrow", data: arrowImage(), options: { pixelRatio: 2 } }]}
       bounds={[4.75, 45.67, 5.0, 45.91]}
     >
       <Control position="top-right">
@@ -393,41 +719,87 @@
         />
       </GeoJSON>
 
-      {#each stopGroups as stops (stops[0].stopId)}
-        <DefaultMarker lngLat={[stops[0].lon, stops[0].lat]} class="cursor-pointer">
-          <RouteChooserPopup
-            {stops}
-            {selected}
-            {disabled}
-            onRouteSelected={(route: RouteAtStop) => selected.push(route)}
-            onRouteDeselected={(route: RouteAtStop) =>
-              selected.splice(
-                selected.findIndex((r) => r.routeId === route.routeId && r.stopId === route.stopId),
-                1
-              )}
-          />
-        </DefaultMarker>
-      {/each}
+      <!-- Every stop in view (when zoomed in), under the lines -->
+      <GeoJSON id="nearby-stops" data={nearbyStops}>
+        <CircleLayer
+          id="nearby-stops-circle"
+          hoverCursor="pointer"
+          paint={{
+            "circle-radius": ["interpolate", ["linear"], ["zoom"], 15, 4, 18, 7],
+            "circle-color": $appearanceMode === "dark" ? "#9ca3af" : "#6b7280",
+            "circle-stroke-color": $appearanceMode === "dark" ? "#222222" : "#ffffff",
+            "circle-stroke-width": 1.5
+          }}
+        >
+          <Popup openOn="click" closeOnMove popupClass="p-0">
+            {#snippet children({ data })}
+              <div class="route-chooser">
+                {#each stopsFromProperties(data?.properties, nearbyStopsById) as stop (stop.stopId)}
+                  <div class="stop">
+                    <RouteChooser
+                      shown
+                      {stop}
+                      {selected}
+                      {disabled}
+                      {onRouteSelected}
+                      {onRouteDeselected}
+                    />
+                  </div>
+                {/each}
+              </div>
+            {/snippet}
+          </Popup>
+        </CircleLayer>
+      </GeoJSON>
 
-      {#if needsZoomIn}
+      <TransitLineLayers
+        lines={layers.lines}
+        stations={layers.stations}
+        stopsById={lineStopsById}
+        {textFont}
+        highlighted={hoveredStation}
+        dark={$appearanceMode === "dark"}
+        {selected}
+        {disabled}
+        {onRouteSelected}
+        {onRouteDeselected}
+      />
+
+      {#if shownModels.length > 0}
+        <Control position="top-right">
+          <MapLegend dark={$appearanceMode === "dark"} />
+        </Control>
+      {/if}
+
+      {#if needsZoomIn && shownRouteIds.length === 0}
         <div
           class="pointer-events-none absolute z-[999] flex h-full w-full items-center justify-center text-center"
         >
-          <p class="rounded-lg bg-black/60 p-4 text-4xl text-white">Zoom in to see stops</p>
+          <p class="rounded-lg bg-black/60 p-4 text-2xl text-white md:text-4xl">
+            Pick a line, or zoom in to see stops
+          </p>
+        </div>
+      {:else if needsZoomIn}
+        <div
+          class="pointer-events-none absolute bottom-3 left-0 right-0 z-[999] flex justify-center"
+        >
+          <p class="rounded-full bg-black/60 px-3 py-1 text-sm text-white">
+            Zoom in to see the other stops
+          </p>
         </div>
       {/if}
 
       {#if !needsZoomIn && abortController}
         <div
-          class="pointer-events-none absolute z-[999] flex h-full w-full items-center justify-center text-center"
+          class="pointer-events-none absolute bottom-3 left-0 right-0 z-[999] flex justify-center"
         >
-          <p class="rounded-lg bg-black/60 p-4 text-4xl text-white">
-            <LoaderCircle class="animate-spin" />
+          <p class="rounded-full bg-black/60 p-2 text-white">
+            <LoaderCircle class="animate-spin" size={18} />
           </p>
         </div>
       {/if}
 
-      {#if !needsZoomIn && !abortController && stopGroups.length === 0}
+      {#if !needsZoomIn && !abortController && stopGroups.length === 0 && shownRouteIds.length === 0}
         <div
           class="pointer-events-none absolute z-[999] flex h-full w-full items-center justify-center text-center"
         >
@@ -442,3 +814,34 @@
     </MapLibre>
   </svelte:boundary>
 </div>
+
+<style>
+  .route-chooser {
+    max-height: 50vh;
+    overflow-y: auto;
+
+    & > .stop:not(:last-child) {
+      border-bottom: 1px solid hsl(var(--muted));
+    }
+  }
+
+  :global(.maplibregl-popup-content) {
+    @apply bg-background p-0 text-foreground;
+  }
+
+  :global(.maplibregl-popup-anchor-bottom .maplibregl-popup-tip) {
+    @apply border-t-background;
+  }
+
+  :global(.maplibregl-popup-anchor-left .maplibregl-popup-tip) {
+    @apply border-r-background;
+  }
+
+  :global(.maplibregl-popup-anchor-right .maplibregl-popup-tip) {
+    @apply border-l-background;
+  }
+
+  :global(.maplibregl-popup-anchor-top .maplibregl-popup-tip) {
+    @apply border-b-background;
+  }
+</style>
