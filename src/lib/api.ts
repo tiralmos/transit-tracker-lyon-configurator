@@ -58,7 +58,65 @@ export interface Route {
   routeId: string
   name: string
   color: string | null
+  /** Missing on API versions without line maps */
+  textColor?: string | null
+  type?: number | null
   headsigns: string[]
+}
+
+/** A line of the network, from the line catalog */
+export interface RouteSummary {
+  routeId: string
+  name: string
+  longName: string | null
+  color: string | null
+  textColor: string | null
+  /** GTFS route_type, null if unknown */
+  type: number | null
+  sortOrder: number | null
+}
+
+/** One distinct stop sequence of a line, in one direction */
+export interface RoutePattern {
+  patternId: string
+  directionId: number | null
+  headsign: string
+  tripCount: number
+  stopIds: string[]
+  /** [lon, lat] path from the feed's shapes, or null (straight lines between stops) */
+  shape: [number, number][] | null
+}
+
+export interface RouteMap {
+  route: RouteSummary
+  patterns: RoutePattern[]
+  stops: Stop[]
+}
+
+/** A line on the network map: its main route in each direction */
+export interface NetworkLine {
+  route: RouteSummary
+  paths: {
+    directionId: number | null
+    stopIds: string[]
+    /** [lon, lat] pairs */
+    coordinates: [number, number][]
+    /** Follows the streets (false: straight lines between the stops) */
+    fitted: boolean
+  }[]
+}
+
+export interface NetworkMap {
+  lines: NetworkLine[]
+  stops: Stop[]
+}
+
+/** The API answers 404 here when it predates line maps */
+export class LineMapsUnavailableError extends Error {
+  constructor() {
+    super("This API server has no line maps. Update it to the latest version.")
+    this.name = "LineMapsUnavailableError"
+  }
 }
 
 export type AlertLevel = "severe" | "warning" | "info"
@@ -72,6 +130,23 @@ export interface Alert {
   /** The short line the display shows */
   text: string
   activeUntil: number | null
+}
+
+/** A vehicle of a line, where the real-time feed last saw it */
+export interface Vehicle {
+  vehicleId: string
+  tripId: string | null
+  directionId: number | null
+  headsign: string | null
+  lat: number
+  lon: number
+  /** Degrees clockwise from north */
+  bearing: number | null
+  /** The stop it is at, or heading to */
+  stopId: string | null
+  atStop: boolean
+  /** Unix time */
+  updatedAt: number | null
 }
 
 export type WeatherKind = "clear" | "partly" | "cloudy" | "fog" | "rain" | "snow" | "storm"
@@ -152,6 +227,30 @@ class TransitTrackerApi {
     return alerts
   }
 
+  /** Every active disruption, on every line. Empty with an API that can't list them. */
+  async listAlerts(signal?: AbortSignal): Promise<Alert[]> {
+    const response = await fetch(`${this.baseUrl}/alerts`, { signal })
+    if (response.status === 404) return []
+    if (!response.ok) {
+      throw new Error(`Error fetching alerts: ${response.statusText}`)
+    }
+    const { alerts } = await response.json()
+    return alerts
+  }
+
+  /** Where a line's vehicles are now. Empty with an API that has no vehicle positions. */
+  async getVehicles(routeId: string, signal?: AbortSignal): Promise<Vehicle[]> {
+    const response = await fetch(`${this.baseUrl}/routes/${encodeURIComponent(routeId)}/vehicles`, {
+      signal
+    })
+    if (response.status === 404) return []
+    if (!response.ok) {
+      throw new Error(`Error fetching the line's vehicles: ${response.statusText}`)
+    }
+    const { vehicles } = await response.json()
+    return vehicles
+  }
+
   async getWeather(lat: number, lon: number, signal?: AbortSignal): Promise<Weather> {
     const response = await fetch(`${this.baseUrl}/weather?lat=${lat}&lon=${lon}`, { signal })
     if (!response.ok) {
@@ -164,6 +263,39 @@ class TransitTrackerApi {
     const response = await fetch(`${this.baseUrl}/stops/${encodeURIComponent(stopId)}/routes`)
     if (!response.ok) {
       throw new Error(`Error fetching routes for stop: ${response.statusText}`)
+    }
+    return response.json()
+  }
+
+  async listRoutes(signal?: AbortSignal): Promise<RouteSummary[]> {
+    const response = await fetch(`${this.baseUrl}/routes`, { signal })
+    if (response.status === 404) {
+      throw new LineMapsUnavailableError()
+    }
+    if (!response.ok) {
+      throw new Error(`Error fetching lines: ${response.statusText}`)
+    }
+    return response.json()
+  }
+
+  async getRouteMap(routeId: string, signal?: AbortSignal): Promise<RouteMap> {
+    const response = await fetch(`${this.baseUrl}/routes/${encodeURIComponent(routeId)}/map`, {
+      signal
+    })
+    if (!response.ok) {
+      throw new Error(`Error fetching the map of the line: ${response.statusText}`)
+    }
+    return response.json()
+  }
+
+  /** Every line's main route, for drawing the whole network */
+  async getNetworkMap(signal?: AbortSignal): Promise<NetworkMap> {
+    const response = await fetch(`${this.baseUrl}/routes/network`, { signal })
+    if (response.status === 404) {
+      throw new LineMapsUnavailableError()
+    }
+    if (!response.ok) {
+      throw new Error(`Error fetching the network map: ${response.statusText}`)
     }
     return response.json()
   }
