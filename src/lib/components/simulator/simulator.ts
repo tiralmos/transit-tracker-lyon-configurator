@@ -577,6 +577,8 @@ export class TrackerSimulator {
   private temperatureLogo: boolean
   private showWeather: boolean
   private weather: SimulatorWeather | null = null
+  // Drawn instead of the rows, like the firmware's "Loading..." (empty: dark)
+  private message: string | null = null
   // Set by drawFrame for the rows it draws
   private countWidths = [0, 0, 0]
   private weatherRow = -1
@@ -620,6 +622,10 @@ export class TrackerSimulator {
     this.weather = weather
   }
 
+  setMessage(message: string | null) {
+    this.message = message
+  }
+
   start() {
     if (this.animationId !== null) return
     this.startTime = performance.now()
@@ -646,6 +652,12 @@ export class TrackerSimulator {
 
   private drawFrame() {
     this.fb.clear()
+
+    if (this.message !== null) {
+      if (this.message) this.drawCentered(this.message)
+      this.renderer.render(this.fb)
+      return
+    }
 
     if (this.rows.length === 0) {
       this.drawCentered("No rows configured")
