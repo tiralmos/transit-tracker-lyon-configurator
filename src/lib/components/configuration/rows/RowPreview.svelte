@@ -150,7 +150,7 @@
         customName: row.customName.trim() || undefined,
         alerts: alerts
           .filter((alert) => alert.routeIds.includes(row.routeId))
-          .map((alert) => ({ level: alert.level, text: alert.text })),
+          .map((alert) => ({ level: alert.level, text: alert.text, upcoming: alert.upcoming })),
         trip: trip && {
           routeName,
           routeColor: parseColor(style?.color) ?? parseColor(trip.routeColor) ?? routeColor,
