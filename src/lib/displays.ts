@@ -58,6 +58,8 @@ export interface DisplayStatus {
   active_rows: number
   /** The rows on screen */
   rows: DisplayStatusRow[]
+  /** Every setting the configurator can change, by ID (newer firmware) */
+  settings?: Record<string, string>
 }
 
 export type DisplayStatusRow =
@@ -107,7 +109,7 @@ export type DisplayInfo =
   | { ip: string; kind: "legacy"; update: UpdateEntity | null }
   | { ip: string; kind: "offline"; error: string }
 
-function proxyUrl(ip: string, path: string) {
+export function proxyUrl(ip: string, path: string) {
   return `${PROXY}/${ip}${path}`
 }
 
@@ -146,7 +148,7 @@ function isProxyError(resp: Response) {
 
 export class ProxyRefusedError extends Error {}
 
-async function readStatus(ip: string): Promise<DisplayStatus | "missing"> {
+export async function readStatus(ip: string): Promise<DisplayStatus | "missing"> {
   // The display builds the status in its main loop once asked, so the first
   // request after a while can come back "pending"
   for (let attempt = 0; attempt < 4; attempt++) {

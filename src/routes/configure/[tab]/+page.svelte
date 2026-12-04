@@ -26,6 +26,10 @@
   import { goto } from "$app/navigation"
   import LogsDialog from "$lib/components/configuration/LogsDialog.svelte"
   import AdvancedConfig from "$lib/components/configuration/advanced/AdvancedConfig.svelte"
+  import { NetworkTransitTrackerDevice } from "$lib/device/network-device"
+  import { settingsToConfig } from "$lib/device-settings"
+  import { toast } from "svelte-sonner"
+  import { Download, LoaderCircle } from "@lucide/svelte"
 
   let showConnectDialog = $state(false)
   let showLogsDialog = $state(false)
@@ -33,9 +37,45 @@
 
   let connectedIp = $derived(new URL($deviceConnection.baseUrl ?? "http://127.0.0.1").hostname)
 
-  function setDeviceConnection(connection: DeviceConnection) {
+  // Changes when settings are loaded from a display, to rebuild the tabs
+  // (some read the configuration only when they open)
+  let editorVersion = $state(0)
+  let loading = $state(false)
+
+  function setDeviceConnection(connection: DeviceConnection, options?: { load: boolean }) {
     $deviceConnection = connection
     showConnectDialog = false
+    if (connection.type === "network" && options?.load) loadFromDisplay()
+  }
+
+  async function loadFromDisplay() {
+    if ($deviceConnection.type !== "network" || !$deviceConnection.baseUrl) return
+    loading = true
+    try {
+      const device = new NetworkTransitTrackerDevice($deviceConnection.baseUrl)
+      const settings = await device.getSettings()
+      if (!settings) {
+        toast.warning("This display can't send its settings yet", {
+          description:
+            "Update its firmware first (home page, Displays, Update firmware). The editor keeps your current settings.",
+          duration: 12000
+        })
+        return
+      }
+      $config = await settingsToConfig(settings, $config)
+      editorVersion++
+      toast.success(`Loaded the settings of ${connectedIp}`, {
+        description: "Change what you want, then Save configuration to device."
+      })
+    } catch (e: any) {
+      toast.error("Couldn't read the display's settings", {
+        description:
+          e?.name === "AbortError" ? "The display doesn't answer." : (e?.message ?? `${e}`),
+        duration: 10000
+      })
+    } finally {
+      loading = false
+    }
   }
 </script>
 
@@ -94,6 +134,18 @@
       <Button variant="link" target="_blank" size="small" href={$deviceConnection.baseUrl}
         >{connectedIp}</Button
       >
+      <Button
+        variant="link"
+        size="small"
+        title="Replace the editor's settings with the display's current ones"
+        disabled={loading}
+        onclick={loadFromDisplay}
+      >
+        {#if loading}<LoaderCircle size={14} class="animate-spin" />{:else}<Download
+            size={14}
+          />{/if}
+        Load its settings
+      </Button>
     {:else if $deviceConnection.type === "fake"}
       <FlaskConical size={16} class="text-muted-foreground" />
       Fake device
@@ -117,37 +169,39 @@
     <Card.Description>Change how your Transit Tracker looks and acts.</Card.Description>
   </Card.Header>
   <Card.Content>
-    <Tabs.Root value={page.params.tab} onValueChange={(value) => goto(`./${value}`)}>
-      <Tabs.List class="mb-4 grid w-full grid-cols-3">
-        <Tabs.Trigger value="rows">
-          <Rows3 size={16} class="mr-1" />
-          Rows
-        </Tabs.Trigger>
-        <Tabs.Trigger value="customize">
-          <Paintbrush size={16} class="mr-1" />
-          Customize
-        </Tabs.Trigger>
-        <Tabs.Trigger value="advanced">
-          <Cog size={16} class="mr-1" />
-          Advanced
-        </Tabs.Trigger>
-      </Tabs.List>
+    {#key editorVersion}
+      <Tabs.Root value={page.params.tab} onValueChange={(value) => goto(`./${value}`)}>
+        <Tabs.List class="mb-4 grid w-full grid-cols-3">
+          <Tabs.Trigger value="rows">
+            <Rows3 size={16} class="mr-1" />
+            Rows
+          </Tabs.Trigger>
+          <Tabs.Trigger value="customize">
+            <Paintbrush size={16} class="mr-1" />
+            Customize
+          </Tabs.Trigger>
+          <Tabs.Trigger value="advanced">
+            <Cog size={16} class="mr-1" />
+            Advanced
+          </Tabs.Trigger>
+        </Tabs.List>
 
-      <Tabs.Content value="rows">
-        <RowsConfig />
-      </Tabs.Content>
+        <Tabs.Content value="rows">
+          <RowsConfig />
+        </Tabs.Content>
 
-      <Tabs.Content value="customize">
-        <!-- silly thing to get around terrible state model (sorry) -->
-        {#if page.params.tab === "customize"}
-          <CustomizeConfig />
-        {/if}
-      </Tabs.Content>
+        <Tabs.Content value="customize">
+          <!-- silly thing to get around terrible state model (sorry) -->
+          {#if page.params.tab === "customize"}
+            <CustomizeConfig />
+          {/if}
+        </Tabs.Content>
 
-      <Tabs.Content value="advanced">
-        <AdvancedConfig />
-      </Tabs.Content>
-    </Tabs.Root>
+        <Tabs.Content value="advanced">
+          <AdvancedConfig />
+        </Tabs.Content>
+      </Tabs.Root>
+    {/key}
 
     <Separator class="my-4" />
 
