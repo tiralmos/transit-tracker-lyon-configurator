@@ -43,6 +43,11 @@ COPY --chmod=755 docker/40-update-firmware.sh /docker-entrypoint.d/40-update-fir
 RUN tr -d '\r' < /docker-entrypoint.d/40-update-firmware.sh > /tmp/update-firmware.sh \
     && mv /tmp/update-firmware.sh /docker-entrypoint.d/40-update-firmware.sh \
     && chmod 755 /docker-entrypoint.d/40-update-firmware.sh
+# Where the Displays page looks for displays (HOST_IP and DISPLAY_IPS from compose)
+COPY --chmod=755 docker/30-display-network.sh /docker-entrypoint.d/30-display-network.sh
+RUN tr -d '\r' < /docker-entrypoint.d/30-display-network.sh > /tmp/display-network.sh \
+    && mv /tmp/display-network.sh /docker-entrypoint.d/30-display-network.sh \
+    && chmod 755 /docker-entrypoint.d/30-display-network.sh
 COPY nginx.conf /etc/nginx/conf.d/default.conf
 COPY --from=build /app/build /usr/share/nginx/html
 COPY --from=firmware /firmware /usr/share/nginx/html/firmware

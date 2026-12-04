@@ -1,7 +1,13 @@
 <script lang="ts">
   import { goto, preloadData } from "$app/navigation"
   import * as Card from "$lib/components/ui/card"
-  import { CircleFadingArrowUp, WandSparkles, Wifi, Wrench } from "@lucide/svelte"
+  import {
+    CircleFadingArrowUp,
+    MonitorSmartphone,
+    WandSparkles,
+    Wifi,
+    Wrench
+  } from "@lucide/svelte"
   import * as Dialog from "$lib/components/ui/dialog"
   import type { Component } from "svelte"
 
@@ -23,10 +29,11 @@
   subtitle: string,
   href: string,
   Icon: Component,
-  webSerialRequired: boolean = false
+  webSerialRequired: boolean = false,
+  className: string = ""
 )}
   <Card.Root
-    class="cursor-pointer bg-secondary text-secondary-foreground hover:bg-secondary/80"
+    class="{className} cursor-pointer bg-secondary text-secondary-foreground hover:bg-secondary/80"
     onmouseover={() => (!webSerialRequired || browserSupportsWebSerial) && preloadData(href)}
     onclick={() => (webSerialRequired ? goToWebSerialRequired(href) : goto(href))}
   >
@@ -60,6 +67,14 @@
     )}
     {@render cardLink("Change Wi-Fi", "Connect to a different Wi-Fi network", "/wifi", Wifi, true)}
     {@render cardLink("Configure", "Choose rows and customizations", "/configure/rows", Wrench)}
+    {@render cardLink(
+      "Displays",
+      "See your displays on the Wi-Fi and update them",
+      "/displays",
+      MonitorSmartphone,
+      false,
+      "col-span-2"
+    )}
   </Card.Content>
 </Card.Root>
 

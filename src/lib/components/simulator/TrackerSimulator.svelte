@@ -10,11 +10,14 @@
     rows = [],
     options = {},
     weather = null,
+    message = null,
     class: className = ""
   }: {
     rows?: SimulatorRow[]
     options?: SimulatorOptions
     weather?: SimulatorWeather | null
+    /** Drawn instead of the rows (an empty one leaves the screen dark) */
+    message?: string | null
     class?: string
   } = $props()
 
@@ -37,6 +40,10 @@
     simulator?.setWeather(weather)
   })
 
+  $effect(() => {
+    simulator?.setMessage(message)
+  })
+
   function describe(row: SimulatorRow) {
     if (row.kind === "bike") {
       if (!row.station) return `${row.name}: no data`
@@ -51,5 +58,9 @@
 <canvas
   bind:this={canvas}
   class={className}
-  aria-label={rows.length === 0 ? "No rows configured" : rows.map(describe).join("; ")}
+  aria-label={message !== null
+    ? message || "Screen off"
+    : rows.length === 0
+      ? "No rows configured"
+      : rows.map(describe).join("; ")}
 ></canvas>
