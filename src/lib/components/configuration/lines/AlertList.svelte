@@ -1,5 +1,5 @@
 <script lang="ts">
-  import { Info, OctagonAlert, TriangleAlert } from "@lucide/svelte"
+  import { CalendarClock, Info, OctagonAlert, TriangleAlert } from "@lucide/svelte"
   import type { Alert } from "$lib/api"
 
   interface Props {
@@ -16,30 +16,50 @@
     info: "border-sky-200 bg-sky-50 text-sky-900 dark:border-sky-900/50 dark:bg-sky-950/30 dark:text-sky-200"
   }
   const icons = { severe: OctagonAlert, warning: TriangleAlert, info: Info }
+  // Announced, not in effect yet: green, like the display's "!"
+  const upcomingStyle =
+    "border-green-200 bg-green-50 text-green-900 dark:border-green-900/50 dark:bg-green-950/30 dark:text-green-200"
+
+  // In effect first: the API already sorts them so, but keep it if it doesn't
+  let sorted = $derived([...alerts].sort((a, b) => Number(!!a.upcoming) - Number(!!b.upcoming)))
 
   const dateFormat = new Intl.DateTimeFormat("en-GB", { day: "numeric", month: "short" })
   const timeFormat = new Intl.DateTimeFormat("en-GB", { hour: "2-digit", minute: "2-digit" })
 
-  function until(activeUntil: number | null) {
-    if (activeUntil === null) return null
-    const date = new Date(activeUntil * 1000)
+  function when(time: number) {
+    const date = new Date(time * 1000)
     const today = new Date()
     return date.toDateString() === today.toDateString()
-      ? `until ${timeFormat.format(date)}`
-      : `until ${dateFormat.format(date)}`
+      ? timeFormat.format(date)
+      : `${dateFormat.format(date)}, ${timeFormat.format(date)}`
+  }
+
+  function period(alert: Alert) {
+    const end = alert.activeUntil === null ? null : when(alert.activeUntil)
+    if (alert.upcoming && alert.startsAt) {
+      return end ? `from ${when(alert.startsAt)} to ${end}` : `from ${when(alert.startsAt)}`
+    }
+    return end ? `until ${end}` : null
   }
 </script>
 
 {#if alerts.length > 0}
   <ul class="flex flex-col gap-1.5" aria-label="Disruptions">
-    {#each alerts as alert (alert.alertId)}
-      {@const Icon = icons[alert.level]}
-      {@const end = until(alert.activeUntil)}
-      <li class="rounded-md border px-3 py-2 text-sm {styles[alert.level]}">
+    {#each sorted as alert (alert.alertId)}
+      {@const Icon = alert.upcoming ? CalendarClock : icons[alert.level]}
+      {@const end = period(alert)}
+      <li
+        class="rounded-md border px-3 py-2 text-sm {alert.upcoming
+          ? upcomingStyle
+          : styles[alert.level]}"
+      >
         <details>
           <summary class="flex cursor-pointer list-none items-start gap-2">
             <Icon size={16} class="mt-0.5 shrink-0" />
             <span class="min-w-0 flex-1">
+              {#if alert.upcoming}
+                <span class="font-semibold">Upcoming:</span>
+              {/if}
               <span class="font-semibold">{alert.header || alert.text}</span>
               {#if end}
                 <span class="opacity-75">· {end}</span>

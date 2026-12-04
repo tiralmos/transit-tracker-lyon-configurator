@@ -129,6 +129,10 @@ export interface Alert {
   description: string
   /** The short line the display shows */
   text: string
+  /** Announced, but not in effect yet (missing from older APIs) */
+  upcoming?: boolean
+  /** When an upcoming disruption starts, in Unix time */
+  startsAt?: number | null
   activeUntil: number | null
 }
 

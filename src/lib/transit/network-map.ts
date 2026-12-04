@@ -42,6 +42,8 @@ const LEVEL_ORDER: AlertLevel[] = ["severe", "warning", "info"]
 export function worstAlertByRoute(alerts: readonly Alert[]) {
   const worst = new Map<string, AlertLevel>()
   for (const alert of alerts) {
+    // Announced for later: the line runs normally for now
+    if (alert.upcoming) continue
     for (const routeId of alert.routeIds) {
       const current = worst.get(routeId)
       if (!current || LEVEL_ORDER.indexOf(alert.level) < LEVEL_ORDER.indexOf(current)) {

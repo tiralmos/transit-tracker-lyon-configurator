@@ -29,7 +29,7 @@ export type SimulatorRow =
       /** Replaces the trip's destination, if set */
       customName?: string
       trip: Trip | null
-      /** Active alerts for the line, most severe first */
+      /** Alerts for the line: in effect first, most severe first, then upcoming ones */
       alerts?: SimulatorAlert[]
     }
   | {
@@ -44,6 +44,8 @@ export type AlertLevel = "severe" | "warning" | "info"
 export interface SimulatorAlert {
   level: AlertLevel
   text: string
+  /** Announced, but not in effect yet: green */
+  upcoming?: boolean
 }
 
 export interface SimulatorWeather {
@@ -413,6 +415,9 @@ const ALERT_COLORS: Record<AlertLevel, Color> = {
   warning: hexColor(0xffd200),
   info: hexColor(0x8fd8ff)
 }
+const UPCOMING_ALERT_COLOR = hexColor(0x2ecc40)
+const alertColor = (alert: SimulatorAlert) =>
+  alert.upcoming ? UPCOMING_ALERT_COLOR : ALERT_COLORS[alert.level]
 const ALERT_SCROLL_SPEED = 20 // pixels/second
 const ALERT_HOLD_TIME = 1500 // ms
 const ALERT_MIN_PERIOD = 45000 // ms
@@ -804,12 +809,12 @@ export class TrackerSimulator {
     const name = row.customName || trip?.headsign || "No departures"
     const nameColor = row.customName || trip ? WHITE : UNAVAILABLE_COLOR
 
-    // Alerts: a "!" in the color of the worst one, and now and then the
-    // alert itself in place of the name, scrolling once (same as the firmware)
+    // Alerts: a "!" in the color of the worst one in effect (green when all
+    // are upcoming), and now and then the alert itself in place of the name,
+    // scrolling once (same as the firmware)
     const alerts = row.alerts ?? []
     if (alerts.length > 0) {
-      if (draw)
-        this.font.drawText(this.fb, routeWidth + 2, yOffset, "!", ALERT_COLORS[alerts[0].level])
+      if (draw) this.font.drawText(this.fb, routeWidth + 2, yOffset, "!", alertColor(alerts[0]))
       clipStart = routeWidth + 5
     }
 
@@ -831,13 +836,7 @@ export class TrackerSimulator {
             Math.max(0, Math.floor(((t - ALERT_HOLD_TIME) * ALERT_SCROLL_SPEED) / 1000))
           )
           this.fb.startClipping(clipStart, 0, clipEnd, this.height)
-          this.font.drawText(
-            this.fb,
-            clipStart - offset,
-            yOffset,
-            alert.text,
-            ALERT_COLORS[alert.level]
-          )
+          this.font.drawText(this.fb, clipStart - offset, yOffset, alert.text, alertColor(alert))
           this.fb.endClipping()
         }
         return overflow
